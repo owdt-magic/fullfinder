@@ -8,6 +8,8 @@ namespace ff { class FolderSizeCache; }
 // Fired whenever the browsing location changes (folder selected or
 // opened). The terminal's silent cwd-sync hangs off this.
 - (void)columnView:(FFColumnView*)view didChangeLocation:(NSString*)path;
+// "Open Below": run a terminal editor on the file in the terminal area.
+- (void)columnView:(FFColumnView*)view openFileBelow:(NSString*)path;
 @end
 
 // Miller-column browser (the app's default and only view): tight rows,

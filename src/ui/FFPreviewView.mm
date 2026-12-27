@@ -271,8 +271,8 @@ static const NSUInteger kMaxTextBytes = 4 * 1024 * 1024;
     return [path.pathExtension.lowercaseString isEqualToString:@"svg"];
 }
 
-- (BOOL)isProbablyTextPath:(NSString*)path {
-    UTType* type = [self typeForPath:path];
++ (BOOL)isProbablyTextPath:(NSString*)path {
+    UTType* type = [UTType typeWithFilenameExtension:path.pathExtension.lowercaseString];
     if (type) {
         if ([type conformsToType:UTTypeText] || [type conformsToType:UTTypeSourceCode] ||
             [type conformsToType:UTTypePropertyList] || [type conformsToType:UTTypeJSON] ||
@@ -470,7 +470,7 @@ static const NSUInteger kMaxTextBytes = 4 * 1024 * 1024;
     }
 
     // Plain text / source code, terminal-styled.
-    if ([self isProbablyTextPath:path]) {
+    if ([FFPreviewView isProbablyTextPath:path]) {
         [self showTextPreview:path];
         return;
     }

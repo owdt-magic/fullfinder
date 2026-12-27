@@ -2054,6 +2054,9 @@ static NSString* FFDuplicateDestination(NSString* path) {
         NSMenuItem* ow = [[NSMenuItem alloc] initWithTitle:@"Open With" action:nil keyEquivalent:@""];
         ow.submenu = [self openWithMenuForPath:paths.firstObject];
         [menu addItem:ow];
+        if ([FFPreviewView isProbablyTextPath:paths.firstObject]) {
+            [self addItem:menu title:@"Open Below" action:@selector(menuOpenBelow:)];
+        }
     }
     [menu addItem:[NSMenuItem separatorItem]];
     [self addItem:menu title:@"Move to Trash" action:@selector(menuTrash:)];
@@ -2251,6 +2254,13 @@ static NSString* FFDuplicateDestination(NSString* path) {
                        withApplicationAtURL:item.representedObject
                               configuration:[NSWorkspaceOpenConfiguration configuration]
                           completionHandler:nil];
+}
+
+- (void)menuOpenBelow:(id)sender {
+    (void)sender;
+    if (_menuPaths.count) {
+        [self.delegate columnView:self openFileBelow:_menuPaths.firstObject];
+    }
 }
 
 - (void)menuTrash:(id)sender {

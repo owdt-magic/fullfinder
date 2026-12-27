@@ -86,8 +86,25 @@
 
 - (NSEvent*)handleKeymapEvent:(NSEvent*)event {
     BOOL ctrl = (event.modifierFlags & NSEventModifierFlagControl) != 0;
+    BOOL cmd = (event.modifierFlags & NSEventModifierFlagCommand) != 0;
     NSString* chars = event.charactersIgnoringModifiers;
     unichar c = chars.length ? [chars characterAtIndex:0] : 0;
+
+    // ⌘O cycles panes from anywhere — Cmd chords never reach the pty,
+    // so this is always conflict-free, terminals included.
+    if (cmd && !ctrl && c == 'o') {
+        [self cyclePaneFocus];
+        return nil;
+    }
+
+    // Inside a terminal, C-x belongs to whatever runs there — emacs,
+    // nano ("Open Below"), shell C-x bindings — so pass it through raw.
+    NSResponder* r = self.window.firstResponder;
+    NSView* current = [r isKindOfClass:[NSView class]] ? (NSView*)r : nil;
+    if (current && [current isDescendantOf:_terminalArea]) {
+        _prefixActive = NO;
+        return event;
+    }
 
     if (_prefixActive) {
         _prefixActive = NO;
@@ -159,6 +176,11 @@
 
 - (void)syncTerminalTo:(NSString*)path {
     [_terminalArea navigateTo:path];
+}
+
+- (void)columnView:(FFColumnView*)view openFileBelow:(NSString*)path {
+    (void)view;
+    [_terminalArea openEditorForFile:path];
 }
 
 #pragma mark - Teardown

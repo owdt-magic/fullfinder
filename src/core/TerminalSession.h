@@ -17,6 +17,7 @@ namespace ff {
 class TerminalSession {
 public:
     using OutputHandler = std::function<void(const char* data, size_t len)>;
+    using ExitHandler = std::function<void()>;
     using EnvVar = std::pair<std::string, std::string>;
 
     TerminalSession() = default;
@@ -29,6 +30,19 @@ public:
                const std::string& workingDirectory,
                OutputHandler onOutput,
                const std::vector<EnvVar>& extraEnv = {});
+
+    // Run an arbitrary program on the pty (e.g. `emacs -nw file`)
+    // instead of an interactive shell.
+    bool startProgram(const std::string& program,
+                      const std::vector<std::string>& args,
+                      const std::string& workingDirectory,
+                      OutputHandler onOutput,
+                      const std::vector<EnvVar>& extraEnv = {});
+
+    // Fires once on the reader thread when the child's pty closes
+    // (process exited). Set before start.
+    void setExitHandler(ExitHandler h) { onExit_ = std::move(h); }
+
     void stop();
 
     void write(const char* data, size_t len);
@@ -55,7 +69,14 @@ private:
     std::thread reader_;
     std::atomic<bool> running_{false};
     OutputHandler onOutput_;
+    ExitHandler onExit_;
     std::string cwdFile_;
+
+    bool launch(const std::string& program,
+                const std::vector<std::string>& args,
+                const std::string& workingDirectory,
+                OutputHandler onOutput,
+                const std::vector<EnvVar>& extraEnv);
 };
 
 }  // namespace ff

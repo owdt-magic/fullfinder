@@ -15,6 +15,10 @@
 - (void)previewFileAtPath:(NSString*)path;
 - (void)clear;
 
+// Shared text-parsability check (UTType, then a NUL-byte sniff) —
+// also used by the columns to gate "Open Below".
++ (BOOL)isProbablyTextPath:(NSString*)path;
+
 // The subview that should receive keyboard focus for this preview
 // (text view or web view), or nil when the mode isn't interactive.
 - (NSView*)keyboardFocusView;

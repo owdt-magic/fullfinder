@@ -14,6 +14,11 @@
 // new tab if the live one is locked (or absent).
 - (void)navigateTo:(NSString*)path;
 
+// "Open Below": run emacs -nw (or nano if emacs isn't installed) on
+// the file in a new locked tab; the tab closes itself when the editor
+// exits.
+- (void)openEditorForFile:(NSString*)path;
+
 // The currently visible terminal views (left pane, then right split if
 // present) — for the C-x o pane cycle.
 - (NSArray<NSView*>*)focusableTerminals;

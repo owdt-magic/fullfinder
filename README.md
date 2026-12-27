@@ -1,3 +1,4 @@
+TESTING
 # fullfinder
 
 A Pathfinder-style macOS file manager: Miller column browsing, Finder
@@ -89,7 +90,10 @@ automatically.
   spawns a fresh tab that takes over following. Click tabs to switch;
   **drag a tab into the terminal body** (or right-click → Open in
   Split) to pin it as a tmux-style right-hand split; right-click for
-  Close Tab / Remove from Split.
+  Close Tab / Remove from Split. Right-click any text file → **Open
+  Below** runs `emacs -nw` (nano fallback) in a self-closing `✎` tab.
+  Terminals receive `C-x` raw (emacs/nano keybindings fully work);
+  `⌘O` cycles panes from anywhere, terminals included.
 - **Drag & drop both ways**: rows drag as real file URLs (into the
   terminal → shell-quoted path on the command line; into Finder too).
   Select text in a terminal and drag it onto a column to move/copy

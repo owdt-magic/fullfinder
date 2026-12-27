@@ -18,14 +18,17 @@ by definition.
 
 | Key | Action | Status |
 |---|---|---|
-| `C-x o` | Cycle focus: columns → preview (when focusable) → each visible terminal pane | ✅ |
+| `⌘O` | Cycle panes from **anywhere**, terminals included | ✅ |
+| `C-x o` | Cycle focus (outside terminals) | ✅ |
 | `C-x v` | Flip HTML/Markdown preview: rendered ↔ raw source | ✅ |
 | `C-x C-g` / `C-g` after `C-x` | Cancel prefix | ✅ |
 | `⌘Q` | Quit | ✅ |
 
-`C-x` is claimed by the app in every pane, including the terminals
-(the shell never sees it). This is the Emacs-pane tradeoff, accepted
-deliberately; `C-x`-heavy shell workflows should rebind in zsh.
+**Terminals receive `C-x` raw.** The app's `C-x` prefix only applies
+outside terminal panes, so emacs (`C-x C-s`, `C-x C-c`…), nano
+(`C-x` = exit), and shell `C-x` bindings all work untouched. To leave
+a terminal by keyboard, use `⌘O` — Cmd chords never reach the pty, so
+nothing can conflict.
 
 ## Column view (file browsing)
 
@@ -108,9 +111,14 @@ reserves only:
 
 | Key | Action | Status |
 |---|---|---|
-| `C-x o` | Leave the terminal for the next pane | ✅ |
+| `⌘O` | Leave the terminal for the next pane | ✅ |
 | `⌘C` / `⌘V` | Copy selection / bracketed paste | ✅ |
 | Scroll wheel | Scrollback | ✅ (keyboard scrollback: planned `M-PgUp`) |
+
+**Open Below**: right-click any text-parsable file → "Open Below"
+runs `emacs -nw` on it in a new locked tab (`✎ name`); nano if emacs
+isn't installed. The tab closes itself when the editor exits. Since
+terminals get `C-x` raw, both editors' native keybindings work fully.
 
 ## Context menu (mouse today, keyboard planned)
 

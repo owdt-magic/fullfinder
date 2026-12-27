@@ -62,8 +62,10 @@ static NSString* FFWriteZshShim(void) {
 @property(nonatomic, strong) FFVTermView* view;
 @property(nonatomic, assign) BOOL locked;
 @property(nonatomic, copy) NSString* cwd;
+@property(nonatomic, copy) NSString* titleOverride;  // e.g. "✎ file.txt"
 - (ff::TerminalSession*)session;
 - (void)startWithShell:(NSString*)shell shimDir:(NSString*)shimDir cwd:(NSString*)cwd;
+- (void)startProgram:(NSString*)program args:(NSArray<NSString*>*)args cwd:(NSString*)cwd;
 - (void)stop;
 @end
 
@@ -99,6 +101,19 @@ static NSString* FFWriteZshShim(void) {
             [weakView feedOutput:chunk];
         });
     }, env);
+}
+
+- (void)startProgram:(NSString*)program args:(NSArray<NSString*>*)args cwd:(NSString*)cwd {
+    std::vector<std::string> argv;
+    for (NSString* a in args) argv.push_back(a.UTF8String);
+    __weak FFVTermView* weakView = self.view;
+    _session->startProgram(program.UTF8String, argv, cwd.UTF8String,
+                           [weakView](const char* data, size_t len) {
+        NSData* chunk = [NSData dataWithBytes:data length:len];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakView feedOutput:chunk];
+        });
+    }, {});
 }
 
 - (void)stop {
@@ -317,6 +332,56 @@ static NSString* FFWriteZshShim(void) {
     return tab;
 }
 
+#pragma mark "Open Below" editor tabs
+
+- (NSString*)findExecutable:(NSString*)name {
+    NSMutableArray<NSString*>* dirs = [NSMutableArray array];
+    NSString* pathEnv = NSProcessInfo.processInfo.environment[@"PATH"];
+    if (pathEnv) [dirs addObjectsFromArray:[pathEnv componentsSeparatedByString:@":"]];
+    // GUI launches get a minimal PATH; cover the usual homes too.
+    [dirs addObjectsFromArray:@[ @"/usr/local/bin", @"/opt/homebrew/bin", @"/usr/bin" ]];
+    NSFileManager* fm = [NSFileManager defaultManager];
+    for (NSString* dir in dirs) {
+        NSString* candidate = [dir stringByAppendingPathComponent:name];
+        if ([fm isExecutableFileAtPath:candidate]) return candidate;
+    }
+    return nil;
+}
+
+- (void)openEditorForFile:(NSString*)path {
+    NSString* editor = [self findExecutable:@"emacs"];
+    NSArray<NSString*>* args;
+    if (editor) {
+        args = @[ @"-nw", path ];
+    } else {
+        editor = @"/usr/bin/nano";
+        args = @[ path ];
+    }
+
+    FFTerminalTab* tab = [FFTerminalTab new];
+    tab.tabId = [NSUUID UUID].UUIDString;
+    tab.cwd = path.stringByDeletingLastPathComponent;
+    tab.locked = YES;  // editors never follow navigation
+    tab.titleOverride = [@"✎ " stringByAppendingString:path.lastPathComponent];
+
+    FFVTermView* view = [[FFVTermView alloc] initWithFrame:_leftContainer.bounds
+                                                   session:tab.session];
+    tab.view = view;
+
+    // Editor quit → the tab removes itself.
+    __weak FFTerminalArea* weakSelf = self;
+    NSString* tabId = tab.tabId;
+    tab.session->setExitHandler([weakSelf, tabId] {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf closeTabId:tabId];
+        });
+    });
+
+    [tab startProgram:editor args:args cwd:tab.cwd];
+    [_tabs addObject:tab];
+    [self selectTab:tab];  // deliberately NOT _live
+}
+
 - (void)tabDidRunCommand:(FFTerminalTab*)tab {
     if (!tab || tab.locked) return;
     tab.locked = YES;  // this shell now owns its cwd
@@ -425,10 +490,15 @@ static NSString* FFWriteZshShim(void) {
         [v removeFromSuperview];
     }
     for (FFTerminalTab* tab in _tabs) {
-        NSString* name = tab.cwd.lastPathComponent.length ? tab.cwd.lastPathComponent : @"/";
         NSMutableString* title = [NSMutableString string];
-        if (tab.locked) [title appendString:@"🔒 "];
-        [title appendString:name];
+        if (tab.titleOverride) {
+            [title appendString:tab.titleOverride];
+        } else {
+            NSString* name =
+                tab.cwd.lastPathComponent.length ? tab.cwd.lastPathComponent : @"/";
+            if (tab.locked) [title appendString:@"🔒 "];
+            [title appendString:name];
+        }
         if (tab == _pinned) [title appendString:@"  ◫"];
         FFTabButton* b = [[FFTabButton alloc] initWithTitle:title];
         b.area = self;

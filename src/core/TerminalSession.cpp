@@ -20,6 +20,22 @@ bool TerminalSession::start(const std::string& shellPath,
                             const std::string& workingDirectory,
                             OutputHandler onOutput,
                             const std::vector<EnvVar>& extraEnv) {
+    return launch(shellPath, {"-i", "-l"}, workingDirectory, std::move(onOutput), extraEnv);
+}
+
+bool TerminalSession::startProgram(const std::string& program,
+                                   const std::vector<std::string>& args,
+                                   const std::string& workingDirectory,
+                                   OutputHandler onOutput,
+                                   const std::vector<EnvVar>& extraEnv) {
+    return launch(program, args, workingDirectory, std::move(onOutput), extraEnv);
+}
+
+bool TerminalSession::launch(const std::string& program,
+                             const std::vector<std::string>& args,
+                             const std::string& workingDirectory,
+                             OutputHandler onOutput,
+                             const std::vector<EnvVar>& extraEnv) {
     if (running_.load()) return false;
     onOutput_ = std::move(onOutput);
 
@@ -31,7 +47,7 @@ bool TerminalSession::start(const std::string& shellPath,
     if (pid < 0) return false;
 
     if (pid == 0) {
-        // Child: become the shell.
+        // Child: become the program.
         if (!workingDirectory.empty()) {
             (void)chdir(workingDirectory.c_str());
         }
@@ -44,8 +60,13 @@ bool TerminalSession::start(const std::string& shellPath,
         for (const EnvVar& kv : extraEnv) {
             setenv(kv.first.c_str(), kv.second.c_str(), 1);
         }
-        execlp(shellPath.c_str(), shellPath.c_str(), "-i", "-l",
-               static_cast<char*>(nullptr));
+        std::vector<char*> argv;
+        argv.push_back(const_cast<char*>(program.c_str()));
+        for (const std::string& a : args) {
+            argv.push_back(const_cast<char*>(a.c_str()));
+        }
+        argv.push_back(nullptr);
+        execvp(program.c_str(), argv.data());
         _exit(127);
     }
 
@@ -60,6 +81,7 @@ bool TerminalSession::start(const std::string& shellPath,
             if (onOutput_) onOutput_(buf, static_cast<size_t>(n));
         }
         running_.store(false);
+        if (onExit_) onExit_();
     });
     return true;
 }
