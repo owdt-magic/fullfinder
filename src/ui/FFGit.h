@@ -28,6 +28,17 @@
 
 - (void)commitWithMessage:(NSString*)message completion:(void (^)(BOOL ok))completion;
 
+// Folder rollup, bounded by the repo: strongest state among statuses
+// under `dir`. Returns None for any directory above the repo root — a
+// folder that merely *contains* a repo never lights up.
+typedef NS_ENUM(NSInteger, FFGitAggregate) {
+    FFGitAggregateNone = 0,
+    FFGitAggregateStaged,
+    FFGitAggregateUntracked,
+    FFGitAggregateModified,
+};
+- (FFGitAggregate)aggregateForDirectory:(NSString*)dir;
+
 - (FFGitFileStatus*)statusForPath:(NSString*)path;
 - (NSArray<FFGitFileStatus*>*)stagedStatuses;
 - (NSArray<FFGitFileStatus*>*)changedStatuses;  // unstaged + untracked

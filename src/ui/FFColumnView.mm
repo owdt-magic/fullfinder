@@ -41,6 +41,7 @@ static const CGFloat kRowHeight = 17;
               completion:(void (^)(void))completion;
 // Git integration
 - (void)gitDecorationForPath:(NSString*)path
+                 isDirectory:(BOOL)isDirectory
                      missing:(BOOL)missing
                      outline:(NSColor* __strong*)outlineColor
                       strike:(BOOL*)strike;
@@ -1182,7 +1183,11 @@ static NSString* const kGitChangesSection = @"CHANGES";
 
     NSColor* gitColor = nil;
     BOOL gitStrike = NO;
-    [self.owner gitDecorationForPath:path missing:e.isMissing outline:&gitColor strike:&gitStrike];
+    [self.owner gitDecorationForPath:path
+                         isDirectory:e.isDirectory
+                             missing:e.isMissing
+                             outline:&gitColor
+                              strike:&gitStrike];
     cell.gitOutlineColor = gitColor;
 
     if (self.collapsed) {
@@ -1783,9 +1788,27 @@ static NSString* const kGitChangesSection = @"CHANGES";
 #pragma mark Git status
 
 - (void)gitDecorationForPath:(NSString*)path
+                 isDirectory:(BOOL)isDirectory
                      missing:(BOOL)missing
                      outline:(NSColor* __strong*)outlineColor
                       strike:(BOOL*)strike {
+    if (isDirectory) {
+        // Folders roll up what they contain, bounded by the repo root.
+        switch ([_git aggregateForDirectory:path]) {
+            case FFGitAggregateModified:
+                *outlineColor = [NSColor colorWithSRGBRed:0.83 green:0.68 blue:0.21 alpha:1.0];
+                break;
+            case FFGitAggregateUntracked:
+                *outlineColor = NSColor.systemGreenColor;
+                break;
+            case FFGitAggregateStaged:
+                *outlineColor = NSColor.systemBlueColor;
+                break;
+            case FFGitAggregateNone:
+                break;
+        }
+        return;
+    }
     FFGitFileStatus* s = [_git statusForPath:path];
     if (missing || s.isDeletedOnDisk) {
         *strike = YES;

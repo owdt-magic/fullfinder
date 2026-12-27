@@ -103,6 +103,27 @@ static NSString* FFRunGit(NSArray<NSString*>* args, NSString* cwd) {
     return _byPath[path];
 }
 
+- (FFGitAggregate)aggregateForDirectory:(NSString*)dir {
+    if (!_root || _ordered.count == 0) return FFGitAggregateNone;
+    // Bounded by the repository: the root itself may roll up, but
+    // nothing above it (a folder holding repos stays unmarked).
+    BOOL inRepo = [dir isEqualToString:_root] ||
+                  [dir hasPrefix:[_root stringByAppendingString:@"/"]];
+    if (!inRepo) return FFGitAggregateNone;
+
+    NSString* prefix = [dir stringByAppendingString:@"/"];
+    FFGitAggregate agg = FFGitAggregateNone;
+    for (FFGitFileStatus* s in _ordered) {
+        if (![s.path hasPrefix:prefix]) continue;
+        if (s.worktreeStatus == 'M' || s.worktreeStatus == 'D') {
+            return FFGitAggregateModified;  // strongest; stop early
+        }
+        if (s.isUntracked) agg = MAX(agg, FFGitAggregateUntracked);
+        else if (s.hasStagedChange) agg = MAX(agg, FFGitAggregateStaged);
+    }
+    return agg;
+}
+
 - (NSArray<FFGitFileStatus*>*)stagedStatuses {
     NSMutableArray* out = [NSMutableArray array];
     for (FFGitFileStatus* s in _ordered) {

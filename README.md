@@ -50,6 +50,9 @@ automatically.
 - **Git built in**: browsing inside a repo outlines changed files in
   gold, untracked in green, staged in blue, and shows git-deleted
   files crossed out (struck-through phantom rows, size "gone").
+  **Folders roll up** the strongest state of what they contain
+  (gold > green > blue) — bounded by the repo root, so a folder that
+  merely holds repositories never lights up.
   Right-click any file to Stage/Unstage. The tiny branch icon in the
   header toggles a VS Code-style source-control panel: Staged Changes
   / Changes sections, right-click to stage/unstage, double-click to
