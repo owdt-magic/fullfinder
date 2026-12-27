@@ -130,6 +130,8 @@ as filter toggles.
   `C-x P` focuses the pocket to place items with RET).
 - Terminal tabs are mouse-driven (planned: `C-x b` switch tab,
   `C-x k` close tab, `C-x 2` toggle split).
+- Git is mouse-driven (planned: `C-x g` toggle the panel, `C-x s`
+  stage/unstage the column selection).
 - Preview pane zoom/pan has no key bindings yet (planned: `+`/`-`/`0`
   while preview is the focused pane).
 - Sort mode popup is mouse-only (planned: `C-x s` cycle).

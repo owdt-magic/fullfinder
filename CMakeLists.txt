@@ -32,6 +32,7 @@ add_executable(fullfinder MACOSX_BUNDLE
     src/ui/FFTerminalArea.mm
     src/ui/FFPreviewView.mm
     src/ui/FFTagging.mm
+    src/ui/FFGit.mm
 )
 
 set_source_files_properties("${FF_ICNS}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)

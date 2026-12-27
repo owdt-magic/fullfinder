@@ -46,6 +46,16 @@ automatically.
   their space while a row is highlighted; full names also appear as
   tooltips on hover. A file's first tag wraps the whole name in a
   Finder-style color pill (further tags stay dots).
+- **Git built in**: browsing inside a repo outlines changed files in
+  gold, untracked in green, staged in blue, and shows git-deleted
+  files crossed out (struck-through phantom rows, size "gone").
+  Right-click any file to Stage/Unstage. The tiny branch icon in the
+  header toggles a VS Code-style source-control panel: Staged Changes
+  / Changes sections, right-click to stage/unstage, double-click to
+  reveal in the columns, and a commit box. Identity is inferred from
+  git itself (`git config user.name`, exactly what your terminal
+  would commit as — no app login); it's displayed next to the Commit
+  button.
 - **The Pocket** (bottom-right shelf): drag files in to *hold
   references* — nothing happens on disk. Navigate anywhere (re-root,
   climb, collapse), then drag them back out to move/copy at the

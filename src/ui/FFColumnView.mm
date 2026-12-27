@@ -1,5 +1,6 @@
 #import "ui/FFColumnView.h"
 
+#import "ui/FFGit.h"
 #import "ui/FFPreviewView.h"
 #import "ui/FFTagging.h"
 
@@ -38,6 +39,15 @@ static const CGFloat kRowHeight = 17;
 - (void)runFileOperation:(NSString*)description
                    block:(void (^)(void))work
               completion:(void (^)(void))completion;
+// Git integration
+- (void)gitDecorationForPath:(NSString*)path
+                     missing:(BOOL)missing
+                     outline:(NSColor* __strong*)outlineColor
+                      strike:(BOOL*)strike;
+- (void)refreshGitStatus;
+- (void)gitPanelTogglePath:(NSString*)path currentlyStaged:(BOOL)staged;
+- (void)gitCommitWithMessage:(NSString*)message completion:(void (^)(BOOL ok))completion;
+- (void)revealGitPath:(NSString*)path;
 @end
 
 // Little row of colored tag dots.
@@ -76,6 +86,8 @@ static const CGFloat kRowHeight = 17;
 @property(nonatomic, assign) BOOL collapsedMode;
 // First tag's color, drawn as a Finder-style pill around the file name.
 @property(nonatomic, strong) NSColor* labelColor;
+// Git status outline around the whole row (gold/green/blue).
+@property(nonatomic, strong) NSColor* gitOutlineColor;
 - (void)layoutFields;
 @end
 
@@ -121,20 +133,32 @@ static const CGFloat kRowHeight = 17;
     [self setNeedsDisplay:YES];
 }
 
+- (void)setGitOutlineColor:(NSColor*)color {
+    _gitOutlineColor = color;
+    [self setNeedsDisplay:YES];
+}
+
 // Label pill: rounded rect in the tag's color wrapped around the whole
 // visible name. Drawn before subviews, so the text sits on top.
 - (void)drawRect:(NSRect)dirtyRect {
     [super drawRect:dirtyRect];
-    if (!_labelColor || _collapsedMode) return;
-    NSString* s = self.textField.stringValue;
-    if (s.length == 0) return;
-    CGFloat textW =
-        [s sizeWithAttributes:@{NSFontAttributeName : self.textField.font}].width;
-    NSRect tf = self.textField.frame;
-    CGFloat w = MIN(textW + 10, tf.size.width + 6);
-    NSRect pill = NSMakeRect(tf.origin.x - 4, tf.origin.y - 1.5, w, tf.size.height + 3);
-    [[_labelColor colorWithAlphaComponent:0.4] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:7.5 yRadius:7.5] fill];
+    if (_labelColor && !_collapsedMode && self.textField.stringValue.length) {
+        NSString* s = self.textField.stringValue;
+        CGFloat textW =
+            [s sizeWithAttributes:@{NSFontAttributeName : self.textField.font}].width;
+        NSRect tf = self.textField.frame;
+        CGFloat w = MIN(textW + 10, tf.size.width + 6);
+        NSRect pill = NSMakeRect(tf.origin.x - 4, tf.origin.y - 1.5, w, tf.size.height + 3);
+        [[_labelColor colorWithAlphaComponent:0.4] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:7.5 yRadius:7.5] fill];
+    }
+    if (_gitOutlineColor) {
+        NSRect r = NSInsetRect(self.bounds, 1, 0.5);
+        NSBezierPath* p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:4 yRadius:4];
+        p.lineWidth = 1.2;
+        [_gitOutlineColor setStroke];
+        [p stroke];
+    }
 }
 
 - (void)layoutFields {
@@ -407,6 +431,301 @@ static const CGFloat kRowHeight = 17;
     cell.toolTip = path;
     [cell layoutFields];
     return cell;
+}
+
+@end
+
+#pragma mark - Git source-control panel
+
+static NSString* const kGitStagedSection = @"STAGED CHANGES";
+static NSString* const kGitChangesSection = @"CHANGES";
+
+// A row in one section; the same file may appear in both sections
+// (partially staged), so rows wrap statuses per-section — NSOutlineView
+// needs unique item objects.
+@interface FFGitRow : NSObject
+@property(nonatomic, strong) FFGitFileStatus* status;
+@property(nonatomic, assign) BOOL inStagedSection;
+@end
+@implementation FFGitRow
+@end
+
+@interface FFGitOutlineView : NSOutlineView
+@property(nonatomic, copy) NSMenu* (^menuProvider)(NSInteger row);
+@end
+
+@implementation FFGitOutlineView
+- (NSMenu*)menuForEvent:(NSEvent*)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    NSInteger row = [self rowAtPoint:p];
+    if (row >= 0) {
+        [self selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row]
+            byExtendingSelection:NO];
+    }
+    return self.menuProvider ? self.menuProvider(row) : nil;
+}
+@end
+
+@interface FFGitPanelView : NSView <NSOutlineViewDataSource, NSOutlineViewDelegate>
+@property(nonatomic, weak) FFColumnView* owner;
+- (void)reloadFromGit:(FFGit*)git;
+@end
+
+@implementation FFGitPanelView {
+    FFGitOutlineView* _outline;
+    NSTextField* _title;
+    NSTextField* _commitField;
+    NSButton* _commitButton;
+    NSTextField* _userLabel;  // the identity git resolves — no app login
+    NSArray<FFGitRow*>* _staged;
+    NSArray<FFGitRow*>* _changes;
+    NSString* _root;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    _staged = @[];
+    _changes = @[];
+
+    _title = [NSTextField labelWithString:@"SOURCE CONTROL"];
+    _title.font = [NSFont systemFontOfSize:10 weight:NSFontWeightSemibold];
+    _title.textColor = NSColor.secondaryLabelColor;
+    _title.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    _title.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_title];
+
+    _outline = [[FFGitOutlineView alloc] initWithFrame:NSZeroRect];
+    _outline.dataSource = self;
+    _outline.delegate = self;
+    _outline.headerView = nil;
+    _outline.rowHeight = 17;
+    _outline.indentationPerLevel = 10;
+    _outline.target = self;
+    _outline.doubleAction = @selector(rowDoubleClicked:);
+    NSTableColumn* col = [[NSTableColumn alloc] initWithIdentifier:@"file"];
+    col.width = 230;
+    [_outline addTableColumn:col];
+    _outline.outlineTableColumn = col;
+
+    __weak FFGitPanelView* weakSelf = self;
+    _outline.menuProvider = ^NSMenu*(NSInteger row) {
+        return [weakSelf menuForRow:row];
+    };
+
+    _commitField = [NSTextField textFieldWithString:@""];
+    _commitField.placeholderString = @"Commit message";
+    _commitField.font = [NSFont systemFontOfSize:11];
+    _commitField.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_commitField];
+
+    _commitButton = [NSButton buttonWithTitle:@"Commit"
+                                       target:self
+                                       action:@selector(commitClicked:)];
+    _commitButton.bezelStyle = NSBezelStyleRounded;
+    _commitButton.controlSize = NSControlSizeSmall;
+    _commitButton.font = [NSFont systemFontOfSize:11];
+    _commitButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_commitButton];
+
+    _userLabel = [NSTextField labelWithString:@""];
+    _userLabel.font = [NSFont systemFontOfSize:9];
+    _userLabel.textColor = NSColor.secondaryLabelColor;
+    _userLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _userLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_userLabel];
+
+    NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+    scroll.documentView = _outline;
+    scroll.hasVerticalScroller = YES;
+    scroll.horizontalScrollElasticity = NSScrollElasticityNone;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:scroll];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_title.topAnchor constraintEqualToAnchor:self.topAnchor constant:5],
+        [_title.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
+        [_title.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8],
+
+        [_commitField.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:4],
+        [_commitField.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
+        [_commitField.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8],
+
+        [_commitButton.topAnchor constraintEqualToAnchor:_commitField.bottomAnchor constant:3],
+        [_commitButton.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
+
+        [_userLabel.centerYAnchor constraintEqualToAnchor:_commitButton.centerYAnchor],
+        [_userLabel.leadingAnchor constraintEqualToAnchor:_commitButton.trailingAnchor constant:6],
+        [_userLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-8],
+
+        [scroll.topAnchor constraintEqualToAnchor:_commitButton.bottomAnchor constant:5],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+    ]];
+    return self;
+}
+
+- (void)commitClicked:(id)sender {
+    (void)sender;
+    NSString* msg = [_commitField.stringValue stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (msg.length == 0 || _staged.count == 0) {
+        NSBeep();
+        return;
+    }
+    _commitButton.enabled = NO;
+    [self.owner gitCommitWithMessage:msg completion:^(BOOL ok) {
+        self->_commitButton.enabled = YES;
+        if (ok) self->_commitField.stringValue = @"";
+        else NSBeep();
+    }];
+}
+
+- (void)reloadFromGit:(FFGit*)git {
+    _root = git.repoRoot;
+    NSMutableArray<FFGitRow*>* staged = [NSMutableArray array];
+    for (FFGitFileStatus* s in [git stagedStatuses]) {
+        FFGitRow* r = [FFGitRow new];
+        r.status = s;
+        r.inStagedSection = YES;
+        [staged addObject:r];
+    }
+    NSMutableArray<FFGitRow*>* changes = [NSMutableArray array];
+    for (FFGitFileStatus* s in [git changedStatuses]) {
+        FFGitRow* r = [FFGitRow new];
+        r.status = s;
+        r.inStagedSection = NO;
+        [changes addObject:r];
+    }
+    _staged = staged;
+    _changes = changes;
+    _title.stringValue = _root
+        ? [NSString stringWithFormat:@"SOURCE CONTROL — %@", _root.lastPathComponent]
+        : @"SOURCE CONTROL — no repository";
+    // Identity comes straight from git's own config (what the terminal
+    // would commit as) — shown, never asked for.
+    _userLabel.stringValue = git.userName
+        ? [NSString stringWithFormat:@"as %@", git.userName]
+        : (_root ? @"no user.name set" : @"");
+    _commitField.enabled = (_root != nil);
+    _commitButton.enabled = (_root != nil);
+    [_outline reloadData];
+    [_outline expandItem:kGitStagedSection];
+    [_outline expandItem:kGitChangesSection];
+}
+
+#pragma mark Outline data
+
+- (NSInteger)outlineView:(NSOutlineView*)ov numberOfChildrenOfItem:(id)item {
+    (void)ov;
+    if (!item) return 2;
+    if (item == kGitStagedSection) return (NSInteger)_staged.count;
+    if (item == kGitChangesSection) return (NSInteger)_changes.count;
+    return 0;
+}
+
+- (id)outlineView:(NSOutlineView*)ov child:(NSInteger)index ofItem:(id)item {
+    (void)ov;
+    if (!item) return index == 0 ? kGitStagedSection : kGitChangesSection;
+    if (item == kGitStagedSection) return _staged[(NSUInteger)index];
+    return _changes[(NSUInteger)index];
+}
+
+- (BOOL)outlineView:(NSOutlineView*)ov isItemExpandable:(id)item {
+    (void)ov;
+    return item == kGitStagedSection || item == kGitChangesSection;
+}
+
+- (NSView*)outlineView:(NSOutlineView*)ov viewForTableColumn:(NSTableColumn*)tc item:(id)item {
+    (void)ov; (void)tc;
+    NSTextField* label = [NSTextField labelWithString:@""];
+    label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+
+    if ([item isKindOfClass:[NSString class]]) {
+        NSUInteger n = (item == kGitStagedSection) ? _staged.count : _changes.count;
+        label.stringValue = [NSString stringWithFormat:@"%@ (%lu)", item, (unsigned long)n];
+        label.font = [NSFont systemFontOfSize:9 weight:NSFontWeightSemibold];
+        label.textColor = NSColor.secondaryLabelColor;
+        return label;
+    }
+
+    FFGitRow* row = item;
+    FFGitFileStatus* s = row.status;
+    NSColor* color = NSColor.labelColor;
+    if (row.inStagedSection) color = NSColor.systemBlueColor;
+    else if (s.isUntracked) color = NSColor.systemGreenColor;
+    else if (s.isWorktreeModified)
+        color = [NSColor colorWithSRGBRed:0.83 green:0.68 blue:0.21 alpha:1.0];
+    else if (s.isDeletedOnDisk) color = NSColor.secondaryLabelColor;
+
+    NSMutableDictionary* nameAttrs = [@{
+        NSFontAttributeName : [NSFont systemFontOfSize:11],
+        NSForegroundColorAttributeName : color,
+    } mutableCopy];
+    if (s.isDeletedOnDisk) {
+        nameAttrs[NSStrikethroughStyleAttributeName] = @(NSUnderlineStyleSingle);
+    }
+    NSMutableAttributedString* text = [[NSMutableAttributedString alloc]
+        initWithString:s.path.lastPathComponent
+            attributes:nameAttrs];
+
+    NSString* dir = s.path.stringByDeletingLastPathComponent;
+    if (_root && [dir hasPrefix:_root]) {
+        dir = dir.length > _root.length ? [dir substringFromIndex:_root.length + 1] : @"";
+    }
+    if (dir.length) {
+        [text appendAttributedString:[[NSAttributedString alloc]
+            initWithString:[@"  " stringByAppendingString:dir]
+                attributes:@{
+                    NSFontAttributeName : [NSFont systemFontOfSize:9],
+                    NSForegroundColorAttributeName : NSColor.tertiaryLabelColor,
+                }]];
+    }
+    label.attributedStringValue = text;
+    label.toolTip = s.path;
+    return label;
+}
+
+#pragma mark Actions
+
+- (NSMenu*)menuForRow:(NSInteger)row {
+    id item = row >= 0 ? [_outline itemAtRow:row] : nil;
+    if (![item isKindOfClass:[FFGitRow class]]) return nil;
+    FFGitRow* r = item;
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
+    NSMenuItem* op = [[NSMenuItem alloc]
+        initWithTitle:r.inStagedSection ? @"Unstage" : @"Stage"
+               action:@selector(stageMenuPicked:)
+        keyEquivalent:@""];
+    op.target = self;
+    op.representedObject = r;
+    [menu addItem:op];
+    NSMenuItem* reveal = [[NSMenuItem alloc] initWithTitle:@"Reveal in Columns"
+                                                    action:@selector(revealMenuPicked:)
+                                             keyEquivalent:@""];
+    reveal.target = self;
+    reveal.representedObject = r;
+    [menu addItem:reveal];
+    return menu;
+}
+
+- (void)stageMenuPicked:(NSMenuItem*)item {
+    FFGitRow* r = item.representedObject;
+    [self.owner gitPanelTogglePath:r.status.path currentlyStaged:r.inStagedSection];
+}
+
+- (void)revealMenuPicked:(NSMenuItem*)item {
+    FFGitRow* r = item.representedObject;
+    [self.owner revealGitPath:r.status.path];
+}
+
+- (void)rowDoubleClicked:(id)sender {
+    (void)sender;
+    id item = [_outline itemAtRow:_outline.clickedRow];
+    if ([item isKindOfClass:[FFGitRow class]]) {
+        [self.owner revealGitPath:((FFGitRow*)item).status.path];
+    }
 }
 
 @end
@@ -861,8 +1180,24 @@ static const CGFloat kRowHeight = 17;
     cell.imageView.image = [[NSWorkspace sharedWorkspace] iconForFile:path];
     cell.toolTip = name;
 
+    NSColor* gitColor = nil;
+    BOOL gitStrike = NO;
+    [self.owner gitDecorationForPath:path missing:e.isMissing outline:&gitColor strike:&gitStrike];
+    cell.gitOutlineColor = gitColor;
+
     if (self.collapsed) {
         cell.textField.stringValue = e.isDirectory ? @"›" : @"";
+        cell.labelColor = nil;
+    } else if (gitStrike) {
+        cell.textField.attributedStringValue = [[NSAttributedString alloc]
+            initWithString:name
+                attributes:@{
+                    NSFontAttributeName : [NSFont systemFontOfSize:11],
+                    NSForegroundColorAttributeName : NSColor.secondaryLabelColor,
+                    NSStrikethroughStyleAttributeName : @(NSUnderlineStyleSingle),
+                }];
+        cell.sizeField.stringValue = [self.owner sizeTextForEntry:e];
+        cell.dots.colors = @[];
         cell.labelColor = nil;
     } else {
         cell.textField.stringValue = name;
@@ -988,6 +1323,13 @@ static const CGFloat kRowHeight = 17;
     NSTextField* _opsLabel;        // "Moving 3 items…" cue
     NSProgressIndicator* _opsSpinner;
     FFPocketView* _pocket;         // bottom-right file shelf
+
+    FFGit* _git;
+    FFGitPanelView* _gitPanel;
+    NSButton* _gitButton;
+    NSLayoutConstraint* _gitPanelWidth;
+    BOOL _gitRefreshInFlight;
+    BOOL _gitRefreshQueued;
     dispatch_queue_t _fileOpsQueue;
     NSInteger _pendingOps;
 
@@ -1057,6 +1399,23 @@ static const CGFloat kRowHeight = 17;
     _pocket.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_pocket];
 
+    _git = [FFGit new];
+    _gitPanel = [[FFGitPanelView alloc] initWithFrame:NSZeroRect];
+    _gitPanel.owner = self;
+    _gitPanel.hidden = YES;
+    _gitPanel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_gitPanel];
+
+    _gitButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"arrow.triangle.branch"
+                                                     accessibilityDescription:@"Source control"]
+                                    target:self
+                                    action:@selector(toggleGitPanel:)];
+    _gitButton.bordered = NO;
+    [_gitButton setButtonType:NSButtonTypePushOnPushOff];
+    _gitButton.toolTip = @"Show/hide git changes";
+    _gitButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_gitButton];
+
     _opsSpinner = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
     _opsSpinner.style = NSProgressIndicatorStyleSpinning;
     _opsSpinner.controlSize = NSControlSizeSmall;
@@ -1084,7 +1443,10 @@ static const CGFloat kRowHeight = 17;
         [_sortPopup.trailingAnchor constraintEqualToAnchor:_tagBar.leadingAnchor constant:-8],
 
         [_tagBar.centerYAnchor constraintEqualToAnchor:_pathBar.centerYAnchor],
-        [_tagBar.trailingAnchor constraintEqualToAnchor:_opsLabel.leadingAnchor constant:-8],
+        [_tagBar.trailingAnchor constraintEqualToAnchor:_gitButton.leadingAnchor constant:-8],
+
+        [_gitButton.centerYAnchor constraintEqualToAnchor:_pathBar.centerYAnchor],
+        [_gitButton.trailingAnchor constraintEqualToAnchor:_opsLabel.leadingAnchor constant:-8],
 
         [_opsSpinner.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-6],
         [_opsSpinner.centerYAnchor constraintEqualToAnchor:_pathBar.centerYAnchor],
@@ -1093,14 +1455,29 @@ static const CGFloat kRowHeight = 17;
 
         [_columnsScroll.topAnchor constraintEqualToAnchor:_pathBar.bottomAnchor constant:4],
         [_columnsScroll.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-        [_columnsScroll.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [_columnsScroll.trailingAnchor constraintEqualToAnchor:_gitPanel.leadingAnchor],
         [_columnsScroll.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
 
-        [_pocket.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+        [_gitPanel.topAnchor constraintEqualToAnchor:_columnsScroll.topAnchor],
+        [_gitPanel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [_gitPanel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+
+        [_pocket.trailingAnchor constraintEqualToAnchor:_columnsScroll.trailingAnchor constant:-10],
         [_pocket.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-10],
         [_pocket.widthAnchor constraintEqualToConstant:200],
     ]];
+    _gitPanelWidth = [_gitPanel.widthAnchor constraintEqualToConstant:0];
+    _gitPanelWidth.active = YES;
     return self;
+}
+
+- (void)toggleGitPanel:(id)sender {
+    (void)sender;
+    BOOL show = (_gitPanelWidth.constant == 0);
+    _gitPanelWidth.constant = show ? 260 : 0;
+    _gitPanel.hidden = !show;
+    _gitButton.state = show ? NSControlStateValueOn : NSControlStateValueOff;
+    if (show) [self refreshGitStatus];
 }
 
 - (void)dealloc {
@@ -1186,6 +1563,7 @@ static const CGFloat kRowHeight = 17;
     [self layoutColumns];
     [self updateTagBar];
     [_columns.lastObject focusSelectingFirstIfEmpty];
+    [self refreshGitStatus];
 }
 
 - (void)setRootPath:(NSString*)root {
@@ -1312,6 +1690,7 @@ static const CGFloat kRowHeight = 17;
         [_columns addObject:next];
         [_container addSubview:next];
         [self setLocation:path];
+        [self refreshGitStatus];
     } else {
         [self showPreviewForPath:path];
         // Tag-collection columns have no directory: sync to the file's
@@ -1382,6 +1761,7 @@ static const CGFloat kRowHeight = 17;
 - (void)reloadAll {
     for (FFColumn* col in _columns) [col refreshFromDiskPreservingSelection];
     [self updateTagBar];
+    [self refreshGitStatus];
 }
 
 - (void)toggleHiddenFiles:(id)sender {
@@ -1398,6 +1778,101 @@ static const CGFloat kRowHeight = 17;
 - (void)dropPerformedInColumn:(FFColumn*)column {
     (void)column;
     [self reloadAll];
+}
+
+#pragma mark Git status
+
+- (void)gitDecorationForPath:(NSString*)path
+                     missing:(BOOL)missing
+                     outline:(NSColor* __strong*)outlineColor
+                      strike:(BOOL*)strike {
+    FFGitFileStatus* s = [_git statusForPath:path];
+    if (missing || s.isDeletedOnDisk) {
+        *strike = YES;
+        return;
+    }
+    if (!s) return;
+    if (s.isUntracked) {
+        *outlineColor = NSColor.systemGreenColor;
+    } else if (s.isWorktreeModified) {
+        *outlineColor = [NSColor colorWithSRGBRed:0.83 green:0.68 blue:0.21 alpha:1.0];  // gold
+    } else if (s.hasStagedChange) {
+        *outlineColor = NSColor.systemBlueColor;
+    }
+}
+
+- (void)refreshGitStatus {
+    if (_gitRefreshInFlight) {
+        _gitRefreshQueued = YES;
+        return;
+    }
+    _gitRefreshInFlight = YES;
+    NSString* dir = _currentDirectory ?: NSHomeDirectory();
+    __weak FFColumnView* weakSelf = self;
+    [_git refreshForDirectory:dir completion:^(BOOL hasRepo) {
+        FFColumnView* self = weakSelf;
+        if (!self) return;
+        self->_gitRefreshInFlight = NO;
+        self->_gitButton.contentTintColor =
+            hasRepo ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor;
+        for (FFColumn* col in self->_columns) {
+            if (!col.directory) {
+                [col.table reloadData];
+                continue;
+            }
+            std::vector<std::string> phantoms;
+            if (hasRepo) {
+                for (NSString* p in [self->_git deletedPathsInDirectory:col.directory]) {
+                    phantoms.push_back(p.UTF8String);
+                }
+            }
+            [col model]->setPhantomPaths(std::move(phantoms));
+            [col refreshFromDiskPreservingSelection];
+        }
+        [self->_gitPanel reloadFromGit:self->_git];
+        if (self->_gitRefreshQueued) {
+            self->_gitRefreshQueued = NO;
+            [self refreshGitStatus];
+        }
+    }];
+}
+
+- (void)gitPanelTogglePath:(NSString*)path currentlyStaged:(BOOL)staged {
+    __weak FFColumnView* weakSelf = self;
+    void (^done)(void) = ^{
+        [weakSelf refreshGitStatus];
+    };
+    if (staged) [_git unstagePaths:@[ path ] completion:done];
+    else [_git stagePaths:@[ path ] completion:done];
+}
+
+- (void)gitCommitWithMessage:(NSString*)message completion:(void (^)(BOOL))completion {
+    __weak FFColumnView* weakSelf = self;
+    [_git commitWithMessage:message completion:^(BOOL ok) {
+        [weakSelf refreshGitStatus];
+        if (completion) completion(ok);
+    }];
+}
+
+- (void)revealGitPath:(NSString*)path {
+    [self openDirectory:path.stringByDeletingLastPathComponent];
+    [_columns.lastObject selectEntryNamed:path.lastPathComponent notify:YES];
+}
+
+- (void)menuGitStage:(id)sender {
+    (void)sender;
+    __weak FFColumnView* weakSelf = self;
+    [_git stagePaths:_menuPaths completion:^{
+        [weakSelf refreshGitStatus];
+    }];
+}
+
+- (void)menuGitUnstage:(id)sender {
+    (void)sender;
+    __weak FFColumnView* weakSelf = self;
+    [_git unstagePaths:_menuPaths completion:^{
+        [weakSelf refreshGitStatus];
+    }];
 }
 
 #pragma mark Background file operations
@@ -1456,6 +1931,7 @@ static const CGFloat kRowHeight = 17;
 #pragma mark Folder sizes
 
 - (NSString*)sizeTextForEntry:(const ff::FileEntry&)e {
+    if (e.isMissing) return @"gone";
     if (!e.isDirectory) {
         return [NSByteCountFormatter stringFromByteCount:(long long)e.size
                                               countStyle:NSByteCountFormatterCountStyleFile];
@@ -1598,6 +2074,20 @@ static NSString* FFDuplicateDestination(NSString* path) {
                          : [NSString stringWithFormat:@"Compress %lu Items",
                                                       (unsigned long)paths.count]
            action:@selector(menuCompress:)];
+    // Git: stage/unstage when the selection has changes.
+    BOOL anyUnstaged = NO, anyStaged = NO;
+    for (NSString* p in paths) {
+        FFGitFileStatus* s = [_git statusForPath:p];
+        if (!s) continue;
+        if (s.isUntracked || s.worktreeStatus == 'M' || s.worktreeStatus == 'D') anyUnstaged = YES;
+        if (s.hasStagedChange) anyStaged = YES;
+    }
+    if (anyUnstaged || anyStaged) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        if (anyUnstaged) [self addItem:menu title:@"Stage" action:@selector(menuGitStage:)];
+        if (anyStaged) [self addItem:menu title:@"Unstage" action:@selector(menuGitUnstage:)];
+    }
+
     [menu addItem:[NSMenuItem separatorItem]];
     [self addItem:menu title:@"New Folder" action:@selector(menuNewFolder:)];
     [self addItem:menu title:@"Show in Finder" action:@selector(menuShowInFinder:)];

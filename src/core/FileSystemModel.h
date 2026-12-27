@@ -20,6 +20,7 @@ struct FileEntry {
     uint64_t size = 0;     // bytes; 0 for directories
     double modified = 0;   // seconds since epoch
     double created = 0;    // seconds since epoch (st_birthtime)
+    bool isMissing = false;  // phantom entry (e.g. git-deleted file)
     std::vector<std::string> tags;
 };
 
@@ -40,6 +41,10 @@ public:
     // them and drops ones that vanished.
     void setVirtualListing(std::vector<std::string> paths);
     bool isVirtual() const { return virtual_; }
+
+    // Phantom rows appended on the next refresh() for paths that no
+    // longer exist on disk (git-deleted files, shown crossed out).
+    void setPhantomPaths(std::vector<std::string> paths) { phantomPaths_ = std::move(paths); }
 
     const std::string& currentDirectory() const { return cwd_; }
     const std::vector<FileEntry>& entries() const { return entries_; }
@@ -69,6 +74,7 @@ private:
     std::string cwd_;
     bool virtual_ = false;
     std::vector<std::string> virtualPaths_;
+    std::vector<std::string> phantomPaths_;
     std::vector<FileEntry> all_;      // unfiltered listing
     std::vector<FileEntry> entries_;  // filtered + sorted view
     bool showHidden_ = false;

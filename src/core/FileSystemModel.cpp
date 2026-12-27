@@ -79,6 +79,21 @@ void FileSystemModel::refresh() {
         if (tagProvider_) e.tags = tagProvider_(e.path);
         all_.push_back(std::move(e));
     }
+
+    // Phantom rows for paths gone from disk (git-deleted files).
+    for (const std::string& p : phantomPaths_) {
+        bool present = false;
+        for (const FileEntry& e : all_) {
+            if (e.path == p) { present = true; break; }
+        }
+        if (present) continue;
+        FileEntry e;
+        e.path = p;
+        size_t slash = p.find_last_of('/');
+        e.name = (slash == std::string::npos) ? p : p.substr(slash + 1);
+        e.isMissing = true;
+        all_.push_back(std::move(e));
+    }
     rebuild();
 }
 
