@@ -21,6 +21,8 @@ struct FileEntry {
     double modified = 0;   // seconds since epoch
     double created = 0;    // seconds since epoch (st_birthtime)
     bool isMissing = false;  // phantom entry (e.g. git-deleted file)
+    int groupIndex = -1;     // stacked mode: which source directory
+    bool isGroupHeader = false;  // marker row naming the group's folder
     std::vector<std::string> tags;
 };
 
@@ -41,6 +43,12 @@ public:
     // them and drops ones that vanished.
     void setVirtualListing(std::vector<std::string> paths);
     bool isVirtual() const { return virtual_; }
+
+    // Stacked mode: the model lists several directories at once,
+    // grouped in the given order. Entries sort within their group;
+    // a header row (isGroupHeader) precedes each group.
+    void setStackedDirectories(std::vector<std::string> dirs);
+    bool isStacked() const { return stacked_; }
 
     // Phantom rows appended on the next refresh() for paths that no
     // longer exist on disk (git-deleted files, shown crossed out).
@@ -70,10 +78,13 @@ public:
 
 private:
     uint64_t effectiveSize(const FileEntry& e) const;
+    void insertGroupHeaders();
 
     std::string cwd_;
     bool virtual_ = false;
     std::vector<std::string> virtualPaths_;
+    bool stacked_ = false;
+    std::vector<std::string> stackedDirs_;
     std::vector<std::string> phantomPaths_;
     std::vector<FileEntry> all_;      // unfiltered listing
     std::vector<FileEntry> entries_;  // filtered + sorted view

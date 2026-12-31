@@ -46,7 +46,7 @@ static const CGFloat kRowHeight = 17;
                      outline:(NSColor* __strong*)outlineColor
                       strike:(BOOL*)strike;
 - (void)refreshGitStatus;
-- (void)gitPanelTogglePath:(NSString*)path currentlyStaged:(BOOL)staged;
+- (void)gitPanelTogglePaths:(NSArray<NSString*>*)paths currentlyStaged:(BOOL)staged;
 - (void)gitCommitWithMessage:(NSString*)message completion:(void (^)(BOOL ok))completion;
 - (void)revealGitPath:(NSString*)path;
 @end
@@ -451,6 +451,78 @@ static NSString* const kGitChangesSection = @"CHANGES";
 @implementation FFGitRow
 @end
 
+// Tree-view node: a folder (status nil, children) or a leaf (status).
+@interface FFGitTreeNode : NSObject
+@property(nonatomic, copy) NSString* name;
+@property(nonatomic, copy) NSString* path;
+@property(nonatomic, strong) FFGitFileStatus* status;  // nil = folder
+@property(nonatomic, assign) BOOL inStagedSection;
+@property(nonatomic, strong) NSMutableArray<FFGitTreeNode*>* children;
+@end
+@implementation FFGitTreeNode
+@end
+
+static void FFSortTree(FFGitTreeNode* node) {
+    [node.children sortUsingComparator:^NSComparisonResult(FFGitTreeNode* a, FFGitTreeNode* b) {
+        BOOL fa = (a.status == nil), fb = (b.status == nil);
+        if (fa != fb) return fa ? NSOrderedAscending : NSOrderedDescending;
+        return [a.name localizedCaseInsensitiveCompare:b.name];
+    }];
+    for (FFGitTreeNode* c in node.children) {
+        if (!c.status) FFSortTree(c);
+    }
+}
+
+static void FFGatherLeafPaths(FFGitTreeNode* node, NSMutableArray<NSString*>* out) {
+    if (node.status) [out addObject:node.status.path];
+    for (FFGitTreeNode* c in node.children) FFGatherLeafPaths(c, out);
+}
+
+static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL staged) {
+    FFGitTreeNode* top = [FFGitTreeNode new];
+    top.children = [NSMutableArray array];
+    for (FFGitRow* r in rows) {
+        NSString* rel = r.status.path;
+        if (root && [rel hasPrefix:root] && rel.length > root.length) {
+            rel = [rel substringFromIndex:root.length + 1];
+        }
+        NSArray<NSString*>* comps = [rel componentsSeparatedByString:@"/"];
+        FFGitTreeNode* cur = top;
+        NSString* acc = root ?: @"";
+        for (NSUInteger i = 0; i < comps.count; ++i) {
+            acc = [acc stringByAppendingPathComponent:comps[i]];
+            if (i + 1 == comps.count) {
+                FFGitTreeNode* leaf = [FFGitTreeNode new];
+                leaf.name = comps[i];
+                leaf.path = acc;
+                leaf.status = r.status;
+                leaf.inStagedSection = staged;
+                leaf.children = [NSMutableArray array];
+                [cur.children addObject:leaf];
+            } else {
+                FFGitTreeNode* found = nil;
+                for (FFGitTreeNode* c in cur.children) {
+                    if (!c.status && [c.name isEqualToString:comps[i]]) {
+                        found = c;
+                        break;
+                    }
+                }
+                if (!found) {
+                    found = [FFGitTreeNode new];
+                    found.name = comps[i];
+                    found.path = acc;
+                    found.inStagedSection = staged;
+                    found.children = [NSMutableArray array];
+                    [cur.children addObject:found];
+                }
+                cur = found;
+            }
+        }
+    }
+    FFSortTree(top);
+    return top;
+}
+
 @interface FFGitOutlineView : NSOutlineView
 @property(nonatomic, copy) NSMenu* (^menuProvider)(NSInteger row);
 @end
@@ -478,8 +550,13 @@ static NSString* const kGitChangesSection = @"CHANGES";
     NSTextField* _commitField;
     NSButton* _commitButton;
     NSTextField* _userLabel;  // the identity git resolves — no app login
+    NSButton* _listButton;    // view-as-list
+    NSButton* _treeButton;    // view-as-tree
+    BOOL _treeMode;
     NSArray<FFGitRow*>* _staged;
     NSArray<FFGitRow*>* _changes;
+    FFGitTreeNode* _stagedRoot;
+    FFGitTreeNode* _changesRoot;
     NSString* _root;
 }
 
@@ -495,6 +572,23 @@ static NSString* const kGitChangesSection = @"CHANGES";
     _title.lineBreakMode = NSLineBreakByTruncatingMiddle;
     _title.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_title];
+
+    _listButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"list.bullet"
+                                                      accessibilityDescription:@"View as list"]
+                                     target:self
+                                     action:@selector(viewModeClicked:)];
+    _treeButton = [NSButton
+        buttonWithImage:[NSImage imageWithSystemSymbolName:@"list.bullet.indent"
+                                  accessibilityDescription:@"View as tree"]
+                 target:self
+                 action:@selector(viewModeClicked:)];
+    for (NSButton* b in @[ _listButton, _treeButton ]) {
+        b.bordered = NO;
+        b.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:b];
+    }
+    _listButton.toolTip = @"View as list";
+    _treeButton.toolTip = @"View as tree";
 
     _outline = [[FFGitOutlineView alloc] initWithFrame:NSZeroRect];
     _outline.dataSource = self;
@@ -546,7 +640,13 @@ static NSString* const kGitChangesSection = @"CHANGES";
     [NSLayoutConstraint activateConstraints:@[
         [_title.topAnchor constraintEqualToAnchor:self.topAnchor constant:5],
         [_title.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
-        [_title.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8],
+        [_title.trailingAnchor constraintLessThanOrEqualToAnchor:_listButton.leadingAnchor
+                                                         constant:-6],
+
+        [_treeButton.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-6],
+        [_treeButton.centerYAnchor constraintEqualToAnchor:_title.centerYAnchor],
+        [_listButton.trailingAnchor constraintEqualToAnchor:_treeButton.leadingAnchor constant:-3],
+        [_listButton.centerYAnchor constraintEqualToAnchor:_title.centerYAnchor],
 
         [_commitField.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:4],
         [_commitField.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
@@ -601,9 +701,12 @@ static NSString* const kGitChangesSection = @"CHANGES";
     }
     _staged = staged;
     _changes = changes;
+    _stagedRoot = FFBuildTree(staged, git.repoRoot, YES);
+    _changesRoot = FFBuildTree(changes, git.repoRoot, NO);
     _title.stringValue = _root
         ? [NSString stringWithFormat:@"SOURCE CONTROL — %@", _root.lastPathComponent]
         : @"SOURCE CONTROL — no repository";
+    [self updateModeButtons];
     // Identity comes straight from git's own config (what the terminal
     // would commit as) — shown, never asked for.
     _userLabel.stringValue = git.userName
@@ -612,8 +715,21 @@ static NSString* const kGitChangesSection = @"CHANGES";
     _commitField.enabled = (_root != nil);
     _commitButton.enabled = (_root != nil);
     [_outline reloadData];
-    [_outline expandItem:kGitStagedSection];
-    [_outline expandItem:kGitChangesSection];
+    [_outline expandItem:nil expandChildren:YES];
+}
+
+- (void)viewModeClicked:(NSButton*)sender {
+    _treeMode = (sender == _treeButton);
+    [self updateModeButtons];
+    [_outline reloadData];
+    [_outline expandItem:nil expandChildren:YES];
+}
+
+- (void)updateModeButtons {
+    _listButton.contentTintColor =
+        _treeMode ? NSColor.tertiaryLabelColor : NSColor.controlAccentColor;
+    _treeButton.contentTintColor =
+        _treeMode ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor;
 }
 
 #pragma mark Outline data
@@ -621,21 +737,37 @@ static NSString* const kGitChangesSection = @"CHANGES";
 - (NSInteger)outlineView:(NSOutlineView*)ov numberOfChildrenOfItem:(id)item {
     (void)ov;
     if (!item) return 2;
-    if (item == kGitStagedSection) return (NSInteger)_staged.count;
-    if (item == kGitChangesSection) return (NSInteger)_changes.count;
+    if (item == kGitStagedSection) {
+        return _treeMode ? (NSInteger)_stagedRoot.children.count : (NSInteger)_staged.count;
+    }
+    if (item == kGitChangesSection) {
+        return _treeMode ? (NSInteger)_changesRoot.children.count : (NSInteger)_changes.count;
+    }
+    if ([item isKindOfClass:[FFGitTreeNode class]]) {
+        return (NSInteger)((FFGitTreeNode*)item).children.count;
+    }
     return 0;
 }
 
 - (id)outlineView:(NSOutlineView*)ov child:(NSInteger)index ofItem:(id)item {
     (void)ov;
     if (!item) return index == 0 ? kGitStagedSection : kGitChangesSection;
-    if (item == kGitStagedSection) return _staged[(NSUInteger)index];
-    return _changes[(NSUInteger)index];
+    if (item == kGitStagedSection) {
+        return _treeMode ? _stagedRoot.children[(NSUInteger)index] : _staged[(NSUInteger)index];
+    }
+    if (item == kGitChangesSection) {
+        return _treeMode ? _changesRoot.children[(NSUInteger)index] : _changes[(NSUInteger)index];
+    }
+    return ((FFGitTreeNode*)item).children[(NSUInteger)index];
 }
 
 - (BOOL)outlineView:(NSOutlineView*)ov isItemExpandable:(id)item {
     (void)ov;
-    return item == kGitStagedSection || item == kGitChangesSection;
+    if (item == kGitStagedSection || item == kGitChangesSection) return YES;
+    if ([item isKindOfClass:[FFGitTreeNode class]]) {
+        return ((FFGitTreeNode*)item).children.count > 0;
+    }
+    return NO;
 }
 
 - (NSView*)outlineView:(NSOutlineView*)ov viewForTableColumn:(NSTableColumn*)tc item:(id)item {
@@ -651,10 +783,32 @@ static NSString* const kGitChangesSection = @"CHANGES";
         return label;
     }
 
-    FFGitRow* row = item;
-    FFGitFileStatus* s = row.status;
+    FFGitFileStatus* s = nil;
+    BOOL staged = NO;
+    BOOL showDirSuffix = NO;
+    if ([item isKindOfClass:[FFGitRow class]]) {
+        FFGitRow* row = item;
+        s = row.status;
+        staged = row.inStagedSection;
+        showDirSuffix = YES;  // flat list carries the relative dir
+    } else if ([item isKindOfClass:[FFGitTreeNode class]]) {
+        FFGitTreeNode* node = item;
+        if (!node.status) {
+            // Folder node in tree mode.
+            label.stringValue = [node.name stringByAppendingString:@"/"];
+            label.font = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
+            label.textColor = NSColor.secondaryLabelColor;
+            label.toolTip = node.path;
+            return label;
+        }
+        s = node.status;
+        staged = node.inStagedSection;
+    } else {
+        return label;
+    }
+
     NSColor* color = NSColor.labelColor;
-    if (row.inStagedSection) color = NSColor.systemBlueColor;
+    if (staged) color = NSColor.systemBlueColor;
     else if (s.isUntracked) color = NSColor.systemGreenColor;
     else if (s.isWorktreeModified)
         color = [NSColor colorWithSRGBRed:0.83 green:0.68 blue:0.21 alpha:1.0];
@@ -675,7 +829,7 @@ static NSString* const kGitChangesSection = @"CHANGES";
     if (_root && [dir hasPrefix:_root]) {
         dir = dir.length > _root.length ? [dir substringFromIndex:_root.length + 1] : @"";
     }
-    if (dir.length) {
+    if (showDirSuffix && dir.length) {
         [text appendAttributedString:[[NSAttributedString alloc]
             initWithString:[@"  " stringByAppendingString:dir]
                 attributes:@{
@@ -692,33 +846,56 @@ static NSString* const kGitChangesSection = @"CHANGES";
 
 - (NSMenu*)menuForRow:(NSInteger)row {
     id item = row >= 0 ? [_outline itemAtRow:row] : nil;
-    if (![item isKindOfClass:[FFGitRow class]]) return nil;
-    FFGitRow* r = item;
+    NSMutableArray<NSString*>* paths = [NSMutableArray array];
+    BOOL staged = NO;
+    NSString* revealPath = nil;
+
+    if ([item isKindOfClass:[FFGitRow class]]) {
+        FFGitRow* r = item;
+        staged = r.inStagedSection;
+        [paths addObject:r.status.path];
+        revealPath = r.status.path;
+    } else if ([item isKindOfClass:[FFGitTreeNode class]]) {
+        FFGitTreeNode* n = item;
+        staged = n.inStagedSection;
+        FFGatherLeafPaths(n, paths);
+        revealPath = n.status ? n.status.path : nil;
+    } else {
+        return nil;
+    }
+    if (paths.count == 0) return nil;
+
     NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
-    NSMenuItem* op = [[NSMenuItem alloc]
-        initWithTitle:r.inStagedSection ? @"Unstage" : @"Stage"
-               action:@selector(stageMenuPicked:)
-        keyEquivalent:@""];
+    NSString* verb = staged ? @"Unstage" : @"Stage";
+    if (paths.count > 1) {
+        verb = [verb stringByAppendingFormat:@" %lu Files", (unsigned long)paths.count];
+    }
+    NSMenuItem* op = [[NSMenuItem alloc] initWithTitle:verb
+                                                action:@selector(stageMenuPicked:)
+                                         keyEquivalent:@""];
     op.target = self;
-    op.representedObject = r;
+    op.representedObject = @{@"paths" : paths, @"staged" : @(staged)};
     [menu addItem:op];
-    NSMenuItem* reveal = [[NSMenuItem alloc] initWithTitle:@"Reveal in Columns"
-                                                    action:@selector(revealMenuPicked:)
-                                             keyEquivalent:@""];
-    reveal.target = self;
-    reveal.representedObject = r;
-    [menu addItem:reveal];
+
+    if (revealPath) {
+        NSMenuItem* reveal = [[NSMenuItem alloc] initWithTitle:@"Reveal in Columns"
+                                                        action:@selector(revealMenuPicked:)
+                                                 keyEquivalent:@""];
+        reveal.target = self;
+        reveal.representedObject = revealPath;
+        [menu addItem:reveal];
+    }
     return menu;
 }
 
 - (void)stageMenuPicked:(NSMenuItem*)item {
-    FFGitRow* r = item.representedObject;
-    [self.owner gitPanelTogglePath:r.status.path currentlyStaged:r.inStagedSection];
+    NSDictionary* info = item.representedObject;
+    [self.owner gitPanelTogglePaths:info[@"paths"]
+                    currentlyStaged:[info[@"staged"] boolValue]];
 }
 
 - (void)revealMenuPicked:(NSMenuItem*)item {
-    FFGitRow* r = item.representedObject;
-    [self.owner revealGitPath:r.status.path];
+    [self.owner revealGitPath:item.representedObject];
 }
 
 - (void)rowDoubleClicked:(id)sender {
@@ -726,6 +903,9 @@ static NSString* const kGitChangesSection = @"CHANGES";
     id item = [_outline itemAtRow:_outline.clickedRow];
     if ([item isKindOfClass:[FFGitRow class]]) {
         [self.owner revealGitPath:((FFGitRow*)item).status.path];
+    } else if ([item isKindOfClass:[FFGitTreeNode class]]) {
+        FFGitTreeNode* n = item;
+        if (n.status) [self.owner revealGitPath:n.status.path];
     }
 }
 
@@ -745,10 +925,19 @@ static NSString* const kGitChangesSection = @"CHANGES";
 - (instancetype)initWithTagCollection:(NSArray<NSString*>*)paths
                                 owner:(FFColumnView*)owner
                                 index:(NSInteger)index;
+// Stacked column: several folders' contents at once, with a group
+// header row marking each source folder. Like tag collections, it has
+// no single directory.
+- (instancetype)initWithStackedDirectories:(NSArray<NSString*>*)dirs
+                                     owner:(FFColumnView*)owner
+                                     index:(NSInteger)index;
 - (ff::FileSystemModel*)model;
 - (NSString*)directory;  // nil for tag-collection columns
 - (const ff::FileEntry*)selectedEntry;  // valid until next reload
 - (NSArray<NSString*>*)selectedPaths;
+// Paths of the selected rows iff ≥1 are selected and ALL are real
+// directories; nil otherwise. Multi-folder selections stack.
+- (NSArray<NSString*>*)selectedDirectoryPathsIfAllDirectories;
 - (void)selectEntryNamed:(NSString*)name notify:(BOOL)notify;
 - (void)refreshFromDiskPreservingSelection;
 - (void)rebuildViewPreservingSelection;
@@ -907,6 +1096,20 @@ static NSString* const kGitChangesSection = @"CHANGES";
     return self;
 }
 
+- (instancetype)initWithStackedDirectories:(NSArray<NSString*>*)dirs
+                                     owner:(FFColumnView*)owner
+                                     index:(NSInteger)index {
+    self = [self initWithDirectory:nil owner:owner index:index];
+    if (self) {
+        std::vector<std::string> v;
+        v.reserve(dirs.count);
+        for (NSString* d in dirs) v.push_back(d.UTF8String);
+        _model->setStackedDirectories(std::move(v));
+        [_table reloadData];
+    }
+    return self;
+}
+
 - (ff::FileSystemModel*)model { return _model.get(); }
 - (NSString*)directory { return _directory; }
 
@@ -971,18 +1174,42 @@ static NSString* const kGitChangesSection = @"CHANGES";
 - (void)focusSelectingFirstIfEmpty {
     [self.window makeFirstResponder:_table];
     if (_table.selectedRow < 0 && _model->entries().size() > 0) {
-        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        NSInteger first = [self selectableRowFrom:-1 step:1];
+        if (first >= 0) {
+            [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)first]
+                byExtendingSelection:NO];
+        }
     }
 }
 
 #pragma mark Emacs-style movement
 
+// Next selectable row from `row` walking `step` (±1); skips group
+// headers; -1 when the edge is reached.
+- (NSInteger)selectableRowFrom:(NSInteger)row step:(NSInteger)step {
+    NSInteger count = (NSInteger)_model->entries().size();
+    for (NSInteger r = row + step; r >= 0 && r < count; r += step) {
+        if (!_model->entries()[(size_t)r].isGroupHeader) return r;
+    }
+    return -1;
+}
+
 - (void)moveSelectionByEmacs:(NSInteger)delta {
     NSInteger count = (NSInteger)_model->entries().size();
-    if (count == 0) return;
+    if (count == 0 || delta == 0) return;
+    NSInteger step = delta > 0 ? 1 : -1;
     NSInteger row = _table.selectedRow;
-    NSInteger next = row < 0 ? (delta > 0 ? 0 : count - 1)
-                             : MIN(MAX(row + delta, 0), count - 1);
+    NSInteger next = row;
+    if (row < 0) {
+        next = [self selectableRowFrom:(step > 0 ? -1 : count) step:step];
+    } else {
+        for (NSInteger i = 0; i < labs(delta); ++i) {
+            NSInteger cand = [self selectableRowFrom:next step:step];
+            if (cand < 0) break;
+            next = cand;
+        }
+    }
+    if (next < 0 || next == row) return;
     [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)next]
         byExtendingSelection:NO];
     [_table scrollRowToVisible:next];
@@ -996,7 +1223,9 @@ static NSString* const kGitChangesSection = @"CHANGES";
 - (void)selectEdge:(BOOL)top {
     NSInteger count = (NSInteger)_model->entries().size();
     if (count == 0) return;
-    NSInteger row = top ? 0 : count - 1;
+    NSInteger row = top ? [self selectableRowFrom:-1 step:1]
+                        : [self selectableRowFrom:count step:-1];
+    if (row < 0) return;
     [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row]
         byExtendingSelection:NO];
     [_table scrollRowToVisible:row];
@@ -1024,12 +1253,30 @@ static NSString* const kGitChangesSection = @"CHANGES";
     NSMutableArray<NSString*>* paths = [NSMutableArray array];
     [_table.selectedRowIndexes enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL* stop) {
         (void)stop;
-        if (idx < self->_model->entries().size()) {
+        if (idx < self->_model->entries().size() &&
+            !self->_model->entries()[idx].isGroupHeader) {
             [paths addObject:[NSString stringWithUTF8String:
                 self->_model->entries()[idx].path.c_str()]];
         }
     }];
     return paths;
+}
+
+- (NSArray<NSString*>*)selectedDirectoryPathsIfAllDirectories {
+    NSMutableArray<NSString*>* paths = [NSMutableArray array];
+    __block BOOL allDirs = YES;
+    [_table.selectedRowIndexes enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL* stop) {
+        (void)stop;
+        if (idx >= self->_model->entries().size()) return;
+        const ff::FileEntry& e = self->_model->entries()[idx];
+        if (e.isGroupHeader) return;
+        if (!e.isDirectory || e.isMissing) {
+            allDirs = NO;
+            return;
+        }
+        [paths addObject:[NSString stringWithUTF8String:e.path.c_str()]];
+    }];
+    return (allDirs && paths.count > 0) ? paths : nil;
 }
 
 - (void)beginRenameOfSelectedEntry {
@@ -1178,6 +1425,25 @@ static NSString* const kGitChangesSection = @"CHANGES";
 
     NSString* path = [NSString stringWithUTF8String:e.path.c_str()];
     NSString* name = [NSString stringWithUTF8String:e.name.c_str()];
+
+    if (e.isGroupHeader) {
+        // Stacked-column group marker: the source folder's name.
+        cell.imageView.image = [[NSWorkspace sharedWorkspace] iconForFile:path];
+        cell.toolTip = path;
+        cell.labelColor = nil;
+        cell.gitOutlineColor = nil;
+        cell.sizeField.stringValue = @"";
+        cell.dots.colors = @[];
+        cell.textField.attributedStringValue = [[NSAttributedString alloc]
+            initWithString:name
+                attributes:@{
+                    NSFontAttributeName : [NSFont systemFontOfSize:10 weight:NSFontWeightBold],
+                    NSForegroundColorAttributeName : NSColor.secondaryLabelColor,
+                }];
+        [cell layoutFields];
+        return cell;
+    }
+
     cell.imageView.image = [[NSWorkspace sharedWorkspace] iconForFile:path];
     cell.toolTip = name;
 
@@ -1222,6 +1488,18 @@ static NSString* const kGitChangesSection = @"CHANGES";
     return cell;
 }
 
+- (BOOL)tableView:(NSTableView*)tv isGroupRow:(NSInteger)row {
+    (void)tv;
+    if (row < 0 || row >= (NSInteger)_model->entries().size()) return NO;
+    return _model->entries()[(size_t)row].isGroupHeader;
+}
+
+- (BOOL)tableView:(NSTableView*)tv shouldSelectRow:(NSInteger)row {
+    (void)tv;
+    if (row < 0 || row >= (NSInteger)_model->entries().size()) return NO;
+    return !_model->entries()[(size_t)row].isGroupHeader;
+}
+
 - (void)tableViewSelectionDidChange:(NSNotification*)note {
     (void)note;
     if (_suppressSelection > 0) return;
@@ -1233,8 +1511,9 @@ static NSString* const kGitChangesSection = @"CHANGES";
 - (id<NSPasteboardWriting>)tableView:(NSTableView*)tv pasteboardWriterForRow:(NSInteger)row {
     (void)tv;
     if (row < 0 || row >= (NSInteger)_model->entries().size()) return nil;
-    return [NSURL fileURLWithPath:
-        [NSString stringWithUTF8String:_model->entries()[(size_t)row].path.c_str()]];
+    const ff::FileEntry& e = _model->entries()[(size_t)row];
+    if (e.isGroupHeader || e.isMissing) return nil;
+    return [NSURL fileURLWithPath:[NSString stringWithUTF8String:e.path.c_str()]];
 }
 
 - (NSDragOperation)tableView:(NSTableView*)tv
@@ -1678,6 +1957,24 @@ static NSString* const kGitChangesSection = @"CHANGES";
 
 - (void)columnSelectionChanged:(FFColumn*)column {
     [self truncateColumnsAfter:column.index];
+
+    // Multiple folders selected: stack them all into the next column,
+    // grouped in their current (sorted) order.
+    NSArray<NSString*>* stackDirs = [column selectedDirectoryPathsIfAllDirectories];
+    if (stackDirs.count > 1) {
+        [self hidePreview];
+        FFColumn* next = [[FFColumn alloc] initWithStackedDirectories:stackDirs
+                                                                owner:self
+                                                                index:column.index + 1];
+        [_columns addObject:next];
+        [_container addSubview:next];
+        [self setLocation:stackDirs.firstObject];
+        [self layoutColumns];
+        [self updateTagBar];
+        [self refreshGitStatus];
+        return;
+    }
+
     const ff::FileEntry* e = [column selectedEntry];
     if (!e) {
         [self hidePreview];
@@ -1860,13 +2157,13 @@ static NSString* const kGitChangesSection = @"CHANGES";
     }];
 }
 
-- (void)gitPanelTogglePath:(NSString*)path currentlyStaged:(BOOL)staged {
+- (void)gitPanelTogglePaths:(NSArray<NSString*>*)paths currentlyStaged:(BOOL)staged {
     __weak FFColumnView* weakSelf = self;
     void (^done)(void) = ^{
         [weakSelf refreshGitStatus];
     };
-    if (staged) [_git unstagePaths:@[ path ] completion:done];
-    else [_git stagePaths:@[ path ] completion:done];
+    if (staged) [_git unstagePaths:paths completion:done];
+    else [_git stagePaths:paths completion:done];
 }
 
 - (void)gitCommitWithMessage:(NSString*)message completion:(void (^)(BOOL))completion {

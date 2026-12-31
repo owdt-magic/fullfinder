@@ -23,6 +23,8 @@ bool FileSystemModel::setDirectory(const std::string& path) {
     if (ec || !fs::is_directory(canonical, ec) || ec) return false;
     virtual_ = false;
     virtualPaths_.clear();
+    stacked_ = false;
+    stackedDirs_.clear();
     cwd_ = canonical.string();
     refresh();
     return true;
@@ -31,6 +33,18 @@ bool FileSystemModel::setDirectory(const std::string& path) {
 void FileSystemModel::setVirtualListing(std::vector<std::string> paths) {
     virtual_ = true;
     virtualPaths_ = std::move(paths);
+    stacked_ = false;
+    stackedDirs_.clear();
+    cwd_.clear();
+    refresh();
+}
+
+void FileSystemModel::setStackedDirectories(std::vector<std::string> dirs) {
+    stacked_ = true;
+    stackedDirs_ = std::move(dirs);
+    virtual_ = false;
+    virtualPaths_.clear();
+    phantomPaths_.clear();
     cwd_.clear();
     refresh();
 }
@@ -52,6 +66,23 @@ static bool buildEntry(const std::string& path, FileEntry& e) {
 
 void FileSystemModel::refresh() {
     all_.clear();
+
+    if (stacked_) {
+        for (size_t i = 0; i < stackedDirs_.size(); ++i) {
+            std::error_code ec;
+            for (const auto& de : fs::directory_iterator(
+                     stackedDirs_[i], fs::directory_options::skip_permission_denied, ec)) {
+                FileEntry e;
+                if (!buildEntry(de.path().string(), e)) continue;
+                if (e.isHidden && !showHidden_) continue;
+                if (tagProvider_) e.tags = tagProvider_(e.path);
+                e.groupIndex = static_cast<int>(i);
+                all_.push_back(std::move(e));
+            }
+        }
+        rebuild();
+        return;
+    }
 
     if (virtual_) {
         for (const std::string& p : virtualPaths_) {
@@ -128,6 +159,8 @@ void FileSystemModel::rebuild() {
     SortMode mode = sortMode_;
     std::sort(entries_.begin(), entries_.end(),
               [this, mode](const FileEntry& a, const FileEntry& b) {
+        // Stacked: groups keep their given order; sorting applies inside.
+        if (a.groupIndex != b.groupIndex) return a.groupIndex < b.groupIndex;
         if (a.isDirectory != b.isDirectory) return a.isDirectory;  // folders first
         switch (mode) {
             case SortMode::Created:
@@ -146,6 +179,31 @@ void FileSystemModel::rebuild() {
         }
         return caseInsensitiveLess(a.name, b.name);
     });
+
+    if (stacked_) insertGroupHeaders();
+}
+
+void FileSystemModel::insertGroupHeaders() {
+    std::vector<FileEntry> withHeaders;
+    withHeaders.reserve(entries_.size() + stackedDirs_.size());
+    size_t idx = 0;
+    for (size_t g = 0; g < stackedDirs_.size(); ++g) {
+        FileEntry h;
+        h.isGroupHeader = true;
+        h.groupIndex = static_cast<int>(g);
+        h.path = stackedDirs_[g];
+        size_t slash = h.path.find_last_of('/');
+        h.name = (slash == std::string::npos || slash + 1 >= h.path.size())
+                     ? h.path
+                     : h.path.substr(slash + 1);
+        h.isDirectory = true;
+        withHeaders.push_back(std::move(h));
+        while (idx < entries_.size() && entries_[idx].groupIndex == static_cast<int>(g)) {
+            withHeaders.push_back(std::move(entries_[idx]));
+            ++idx;
+        }
+    }
+    entries_ = std::move(withHeaders);
 }
 
 std::vector<std::string> FileSystemModel::allTags() const {

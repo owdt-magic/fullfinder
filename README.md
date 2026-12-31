@@ -36,6 +36,11 @@ automatically.
   **Climb** (root at its parent), or **Collapse** it to an icons-and-`›`
   strip (names as tooltips; state sticks per directory). Folders show `~`-prefixed **cached size estimates**
   computed in the background (used by size sort too); `–` until known.
+  **Select several folders at once** and the next column stacks all
+  their contents, split by group-header rows naming each source
+  folder; groups follow the current sort order, entries sort normally
+  within each group — and it nests (multi-select folders inside a
+  stack to stack again, grouped by their upper folder first).
 - **Tags**: real Finder tags (xattr-backed, visible in Finder). Color
   dots on rows; tiny color buttons in the single header line (path bar
   · sort · colors) — **click a color to collect** every item carrying
@@ -56,10 +61,11 @@ automatically.
   Right-click any file to Stage/Unstage. The tiny branch icon in the
   header toggles a VS Code-style source-control panel: Staged Changes
   / Changes sections, right-click to stage/unstage, double-click to
-  reveal in the columns, and a commit box. Identity is inferred from
-  git itself (`git config user.name`, exactly what your terminal
-  would commit as — no app login); it's displayed next to the Commit
-  button.
+  reveal in the columns, and a commit box. Tiny list/tree icons swap
+  the panel between a flat list and a folder tree (stage/unstage a
+  whole folder from the tree). Identity is inferred from git itself
+  (`git config user.name`, exactly what your terminal would commit as
+  — no app login); it's displayed next to the Commit button.
 - **The Pocket** (bottom-right shelf): drag files in to *hold
   references* — nothing happens on disk. Navigate anywhere (re-root,
   climb, collapse), then drag them back out to move/copy at the
