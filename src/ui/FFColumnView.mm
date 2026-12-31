@@ -941,6 +941,11 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
 - (void)selectEntryNamed:(NSString*)name notify:(BOOL)notify;
 - (void)refreshFromDiskPreservingSelection;
 - (void)rebuildViewPreservingSelection;
+// Re-prepares visible cells without touching rows, selection, or the
+// shift-click anchor — for decoration-only updates (git outlines).
+- (void)reloadVisibleCells;
+// Last git-phantom set applied, to detect when a reload is really needed.
+@property(nonatomic, copy) NSArray<NSString*>* lastPhantoms;
 - (void)focusSelectingFirstIfEmpty;
 - (void)openSelection;
 - (void)beginRenameOfSelectedEntry;
@@ -1054,6 +1059,7 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
     _owner = owner;
     _index = index;
     _directory = [dir copy];
+    _lastPhantoms = @[];
 
     _dateFormatter = [NSDateFormatter new];
     _dateFormatter.dateStyle = NSDateFormatterShortStyle;
@@ -1201,6 +1207,13 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
     _model->rebuild();
     [_table reloadData];
     [self selectEntriesNamed:sel notify:NO];
+}
+
+- (void)reloadVisibleCells {
+    NSUInteger n = _model->entries().size();
+    if (n == 0) return;
+    [_table reloadDataForRowIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, n)]
+                      columnIndexes:[NSIndexSet indexSetWithIndex:0]];
 }
 
 - (void)focusSelectingFirstIfEmpty {
@@ -2174,16 +2187,21 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
             hasRepo ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor;
         for (FFColumn* col in self->_columns) {
             if (!col.directory) {
-                [col.table reloadData];
+                // Virtual/stacked columns: decoration refresh only —
+                // reloadData here would nuke selection + shift anchor.
+                [col reloadVisibleCells];
                 continue;
             }
-            std::vector<std::string> phantoms;
-            if (hasRepo) {
-                for (NSString* p in [self->_git deletedPathsInDirectory:col.directory]) {
-                    phantoms.push_back(p.UTF8String);
-                }
+            NSArray<NSString*>* phantoms =
+                hasRepo ? [self->_git deletedPathsInDirectory:col.directory] : @[];
+            if ([phantoms isEqualToArray:col.lastPhantoms]) {
+                [col reloadVisibleCells];
+                continue;
             }
-            [col model]->setPhantomPaths(std::move(phantoms));
+            col.lastPhantoms = phantoms;
+            std::vector<std::string> ph;
+            for (NSString* p in phantoms) ph.push_back(p.UTF8String);
+            [col model]->setPhantomPaths(std::move(ph));
             [col refreshFromDiskPreservingSelection];
         }
         [self->_gitPanel reloadFromGit:self->_git];
