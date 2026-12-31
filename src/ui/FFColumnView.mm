@@ -1480,7 +1480,7 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
         cell.sizeField.stringValue = @"";
         cell.dots.colors = @[];
         cell.textField.attributedStringValue = [[NSAttributedString alloc]
-            initWithString:name
+            initWithString:self.collapsed ? @"" : name
                 attributes:@{
                     NSFontAttributeName : [NSFont systemFontOfSize:10 weight:NSFontWeightBold],
                     NSForegroundColorAttributeName : NSColor.secondaryLabelColor,
@@ -2402,10 +2402,12 @@ static NSString* FFDuplicateDestination(NSString* path) {
     if (row < 0 || paths.count == 0) {
         // Background (no item under the mouse): directory-level menu.
         _menuPaths = @[];
-        [self addItem:menu title:@"New Folder" action:@selector(menuNewFolder:)];
-        [self addItem:menu title:@"Paste" action:@selector(menuPaste:)];
-        [menu addItem:[NSMenuItem separatorItem]];
-        [self addItem:menu title:@"Show in Finder" action:@selector(menuShowDirInFinder:)];
+        if (column.directory) {
+            [self addItem:menu title:@"New Folder" action:@selector(menuNewFolder:)];
+            [self addItem:menu title:@"Paste" action:@selector(menuPaste:)];
+            [menu addItem:[NSMenuItem separatorItem]];
+            [self addItem:menu title:@"Show in Finder" action:@selector(menuShowDirInFinder:)];
+        }
         [self addItem:menu
                 title:_showHidden ? @"Hide Hidden Files" : @"Show Hidden Files"
                action:@selector(toggleHiddenFiles:)];
@@ -2473,36 +2475,72 @@ static NSString* FFDuplicateDestination(NSString* path) {
     return menu;
 }
 
-// Column-level operations, present on every directory-backed column menu.
+// Column-level operations, present on every column menu — including
+// stacked/collection columns (where "parent" means the column left of it).
 - (void)appendColumnSectionToMenu:(NSMenu*)menu forColumn:(FFColumn*)column {
-    if (!column.directory) return;  // tag-collection column: no root/climb/collapse
     [menu addItem:[NSMenuItem separatorItem]];
-    NSMenuItem* header = [[NSMenuItem alloc]
-        initWithTitle:[NSString stringWithFormat:@"Column “%@”",
-                                                 column.directory.lastPathComponent.length
-                                                     ? column.directory.lastPathComponent
-                                                     : @"/"]
-               action:nil
-        keyEquivalent:@""];
+    NSString* title;
+    if (column.directory) {
+        title = [NSString stringWithFormat:@"Column “%@”",
+                                           column.directory.lastPathComponent.length
+                                               ? column.directory.lastPathComponent
+                                               : @"/"];
+    } else {
+        title = [column model]->isStacked() ? @"Stacked Column" : @"Collection Column";
+    }
+    NSMenuItem* header = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
     header.enabled = NO;
     [menu addItem:header];
-    [self addItem:menu title:@"Root Here (Make Leftmost)" action:@selector(menuRootColumn:)];
-    [self addItem:menu title:@"Climb (Root at Parent)" action:@selector(menuClimbColumn:)];
+    if (column.index > 0) {
+        [self addItem:menu title:@"Root Here (Make Leftmost)" action:@selector(menuRootColumn:)];
+    }
+    if (column.directory || column.index > 0) {
+        [self addItem:menu title:@"Climb (Root at Parent)" action:@selector(menuClimbColumn:)];
+    }
     [self addItem:menu
             title:column.collapsed ? @"Expand Column" : @"Collapse Column"
            action:@selector(menuToggleCollapseColumn:)];
 }
 
+// Non-destructive root: drop the columns left of `col` (keeps whatever
+// is to its right — stacks included) and reindex.
+- (void)makeColumnLeftmost:(FFColumn*)col {
+    NSUInteger pos = [_columns indexOfObject:col];
+    if (pos == NSNotFound || pos == 0) return;
+    for (NSUInteger i = 0; i < pos; ++i) {
+        [_columns.firstObject removeFromSuperview];
+        [_columns removeObjectAtIndex:0];
+    }
+    for (NSUInteger i = 0; i < _columns.count; ++i) {
+        _columns[(NSUInteger)i].index = (NSInteger)i;
+    }
+    if (_columns.firstObject.directory) {
+        _rootPath = _columns.firstObject.directory;
+    }
+    [self layoutColumns];
+}
+
 - (void)menuRootColumn:(id)sender {
     (void)sender;
     FFColumn* col = _menuColumn;
-    if (col) [self setRootPath:col.directory];
+    if (col) [self makeColumnLeftmost:col];
 }
 
 - (void)menuClimbColumn:(id)sender {
     (void)sender;
     FFColumn* col = _menuColumn;
-    if (col) [self setRootPath:col.directory.stringByDeletingLastPathComponent];
+    if (!col) return;
+    if (col.directory) {
+        [self setRootPath:col.directory.stringByDeletingLastPathComponent];
+        return;
+    }
+    // Stacked/collection column: its "parent" is the column to its left.
+    NSUInteger pos = [_columns indexOfObject:col];
+    if (pos != NSNotFound && pos > 0) {
+        [self makeColumnLeftmost:_columns[pos - 1]];
+    } else {
+        NSBeep();
+    }
 }
 
 - (void)menuToggleCollapseColumn:(id)sender {
@@ -2510,8 +2548,10 @@ static NSString* FFDuplicateDestination(NSString* path) {
     FFColumn* col = _menuColumn;
     if (!col) return;
     col.collapsed = !col.collapsed;
-    if (col.collapsed) [_collapsedDirs addObject:col.directory];
-    else [_collapsedDirs removeObject:col.directory];
+    if (col.directory) {  // persistence is per-directory; stacks collapse transiently
+        if (col.collapsed) [_collapsedDirs addObject:col.directory];
+        else [_collapsedDirs removeObject:col.directory];
+    }
     [self layoutColumns];
 }
 
