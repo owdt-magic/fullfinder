@@ -34,9 +34,9 @@ automatically.
   path bar. Sort by name / date created / date modified / size.
   Right-click any column to **Root** it (make it the leftmost column),
   **Climb** (root at its parent), or **Collapse** it to an icons-and-`›`
-  strip (names as tooltips; state sticks per directory). **Overscroll
-  left** at the left edge to pull ancestors back in, one level per
-  swipe (the inverse of rooting). Folders show `~`-prefixed **cached size estimates**
+  strip (names as tooltips; state sticks per directory). Horizontal
+  scrolling is pure viewport movement — it never changes columns or
+  the cwd; the root column is always a scroll away. Folders show `~`-prefixed **cached size estimates**
   computed in the background (used by size sort too); `–` until known.
   **Select several folders at once** and the next column stacks all
   their contents, split by group-header rows naming each source
