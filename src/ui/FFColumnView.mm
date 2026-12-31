@@ -24,6 +24,7 @@ static const CGFloat kRowHeight = 17;
 
 @interface FFColumnView () <QLPreviewPanelDataSource, QLPreviewPanelDelegate>
 - (void)columnSelectionChanged:(FFColumn*)column;
+- (void)handleColumnsScrollWheel:(NSEvent*)event;
 - (void)columnWantsFocusDelta:(NSInteger)delta from:(FFColumn*)column;
 - (NSString*)sizeTextForEntry:(const ff::FileEntry&)e;
 - (NSMenu*)contextMenuForColumn:(FFColumn*)column row:(NSInteger)row;
@@ -955,6 +956,19 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
 - (void)selectEdge:(BOOL)top;
 @end
 
+// Horizontal scroller that reports wheel events back to the column
+// view, so overscrolling past the left edge can restore ancestors.
+@interface FFColumnsScrollView : NSScrollView
+@property(nonatomic, weak) FFColumnView* owner;
+@end
+
+@implementation FFColumnsScrollView
+- (void)scrollWheel:(NSEvent*)event {
+    [super scrollWheel:event];
+    [self.owner handleColumnsScrollWheel:event];
+}
+@end
+
 // Keeps the accent-blue selection even when the column isn't first
 // responder — earlier columns' selections stay fully highlighted.
 @interface FFEmphasizedRowView : NSTableRowView
@@ -1669,6 +1683,8 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
 
     NSString* _currentDirectory;
     NSString* _rootPath;                 // leftmost column's directory
+    CGFloat _leftOverscroll;             // accumulated pull past the left edge
+    BOOL _leftRestoreFired;              // one restore per gesture
     NSString* _activeTagCollection;      // non-nil while showing a tag column
     NSMetadataQuery* _metaQuery;
     id _metaObserver;
@@ -1719,7 +1735,9 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
     [self addSubview:_tagBar];
 
     _container = [[NSView alloc] initWithFrame:NSZeroRect];
-    _columnsScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+    FFColumnsScrollView* columnsScroll = [[FFColumnsScrollView alloc] initWithFrame:NSZeroRect];
+    columnsScroll.owner = self;
+    _columnsScroll = columnsScroll;
     _columnsScroll.hasHorizontalScroller = YES;
     _columnsScroll.hasVerticalScroller = NO;
     _columnsScroll.documentView = _container;
@@ -2087,10 +2105,14 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
 
 - (void)layout {
     [super layout];
-    [self layoutColumns];
+    [self layoutColumnsScrollToEnd:NO];  // resizes must not yank the scroll
 }
 
 - (void)layoutColumns {
+    [self layoutColumnsScrollToEnd:YES];
+}
+
+- (void)layoutColumnsScrollToEnd:(BOOL)scrollToEnd {
     CGFloat h = _columnsScroll.contentView.bounds.size.height;
     CGFloat x = 0;
     for (FFColumn* col in _columns) {
@@ -2099,13 +2121,64 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
         x += w + 1;
     }
     if (_previewVisible) {
-        _preview.frame = NSMakeRect(x, 0, kPreviewWidth, h);
-        x += kPreviewWidth;
+        // The preview absorbs all leftover viewport width (HTML and
+        // other documents want the room), never less than its minimum.
+        CGFloat avail = _columnsScroll.contentView.bounds.size.width - x;
+        CGFloat w = MAX(kPreviewWidth, avail);
+        _preview.frame = NSMakeRect(x, 0, w, h);
+        x += w;
     }
     CGFloat w = MAX(x, _columnsScroll.contentView.bounds.size.width);
     [_container setFrameSize:NSMakeSize(w, h)];
-    // Keep the rightmost (deepest) column in view.
-    [_container scrollRectToVisible:NSMakeRect(w - 1, 0, 1, h)];
+    if (scrollToEnd) {
+        // Keep the rightmost (deepest) column in view.
+        [_container scrollRectToVisible:NSMakeRect(w - 1, 0, 1, h)];
+    }
+}
+
+#pragma mark Overscroll-left restores ancestors
+
+// Pull left past the edge: the parent of the leftmost column slides
+// back in as the new leftmost (inverse of "Root Here").
+- (void)handleColumnsScrollWheel:(NSEvent*)event {
+    if (event.phase == NSEventPhaseBegan) {
+        _leftOverscroll = 0;
+        _leftRestoreFired = NO;
+    }
+    CGFloat x = _columnsScroll.contentView.bounds.origin.x;
+    if (x > 1 || event.scrollingDeltaX < 0) {
+        _leftOverscroll = 0;
+        _leftRestoreFired = NO;
+        return;
+    }
+    if (_leftRestoreFired || event.scrollingDeltaX <= 0) return;
+    _leftOverscroll += event.scrollingDeltaX;
+    if (_leftOverscroll > 70) {
+        _leftRestoreFired = YES;
+        _leftOverscroll = 0;
+        [self restoreParentColumnOnLeft];
+    }
+}
+
+- (void)restoreParentColumnOnLeft {
+    FFColumn* first = _columns.firstObject;
+    NSString* dir = first.directory;
+    if (!dir || [dir isEqualToString:@"/"]) return;  // stack leftmost or filesystem root
+    NSString* parent = dir.stringByDeletingLastPathComponent;
+    if (parent.length == 0) parent = @"/";
+
+    FFColumn* col = [[FFColumn alloc] initWithDirectory:parent owner:self index:0];
+    col.collapsed = [_collapsedDirs containsObject:parent];
+    [col selectEntryNamed:dir.lastPathComponent notify:NO];
+    [_columns insertObject:col atIndex:0];
+    [_container addSubview:col];
+    for (NSUInteger i = 0; i < _columns.count; ++i) {
+        _columns[i].index = (NSInteger)i;
+    }
+    _rootPath = parent;
+    [self layoutColumnsScrollToEnd:NO];
+    [_container scrollRectToVisible:NSMakeRect(0, 0, 1, 1)];
+    [self refreshGitStatus];
 }
 
 #pragma mark Reload / toggles

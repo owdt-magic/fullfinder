@@ -34,7 +34,9 @@ automatically.
   path bar. Sort by name / date created / date modified / size.
   Right-click any column to **Root** it (make it the leftmost column),
   **Climb** (root at its parent), or **Collapse** it to an icons-and-`›`
-  strip (names as tooltips; state sticks per directory). Folders show `~`-prefixed **cached size estimates**
+  strip (names as tooltips; state sticks per directory). **Overscroll
+  left** at the left edge to pull ancestors back in, one level per
+  swipe (the inverse of rooting). Folders show `~`-prefixed **cached size estimates**
   computed in the background (used by size sort too); `–` until known.
   **Select several folders at once** and the next column stacks all
   their contents, split by group-header rows naming each source
@@ -80,7 +82,8 @@ automatically.
   (in-place), Duplicate, Quick Look (also `space`), Copy/Paste,
   Compress, New Folder, Show in Finder. Background right-click gets
   the directory menu (New Folder, Paste, …).
-- **Preview as the last column**: images decode at native resolution
+- **Preview as the last column** (it stretches to absorb all leftover
+  width — HTML gets the room): images decode at native resolution
   (pan + 0.05–16× zoom); **videos autoplay muted and loop**;
   **text/source files** show in a terminal-matched monospace view —
   mouse-selectable, fully Emacs-navigable (`C-n/C-p/C-f/C-b/C-a/C-e`,
