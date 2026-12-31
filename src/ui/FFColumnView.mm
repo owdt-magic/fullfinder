@@ -950,6 +950,17 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
 - (void)selectEdge:(BOOL)top;
 @end
 
+// Keeps the accent-blue selection even when the column isn't first
+// responder — earlier columns' selections stay fully highlighted.
+@interface FFEmphasizedRowView : NSTableRowView
+@end
+
+@implementation FFEmphasizedRowView
+- (BOOL)isEmphasized {
+    return YES;
+}
+@end
+
 @interface FFColumnTableView : NSTableView
 @property(nonatomic, weak) FFColumn* column;
 @end
@@ -1139,36 +1150,57 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
 }
 
 - (void)selectEntryNamed:(NSString*)name notify:(BOOL)notify {
+    [self selectEntriesNamed:(name ? @[ name ] : @[]) notify:notify];
+}
+
+// Reselects every named entry — multi-selections (stacks!) survive
+// reloads instead of collapsing to one row.
+- (void)selectEntriesNamed:(NSArray<NSString*>*)names notify:(BOOL)notify {
     if (!notify) _suppressSelection++;
-    NSInteger found = -1;
-    if (name) {
+    NSMutableIndexSet* indexes = [NSMutableIndexSet indexSet];
+    if (names.count) {
+        NSSet<NSString*>* wanted = [NSSet setWithArray:names];
         const auto& entries = _model->entries();
         for (size_t i = 0; i < entries.size(); ++i) {
-            if (name.UTF8String == entries[i].name) { found = (NSInteger)i; break; }
+            if (entries[i].isGroupHeader) continue;
+            NSString* n = [NSString stringWithUTF8String:entries[i].name.c_str()];
+            if ([wanted containsObject:n]) [indexes addIndex:i];
         }
     }
-    if (found >= 0) {
-        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)found]
-            byExtendingSelection:NO];
-        [_table scrollRowToVisible:found];
+    if (indexes.count) {
+        [_table selectRowIndexes:indexes byExtendingSelection:NO];
+        [_table scrollRowToVisible:(NSInteger)indexes.firstIndex];
     } else {
         [_table deselectAll:nil];
     }
     if (!notify) _suppressSelection--;
 }
 
+- (NSArray<NSString*>*)selectedNamesList {
+    NSMutableArray<NSString*>* names = [NSMutableArray array];
+    [_table.selectedRowIndexes enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL* stop) {
+        (void)stop;
+        if (idx < self->_model->entries().size() &&
+            !self->_model->entries()[idx].isGroupHeader) {
+            [names addObject:[NSString stringWithUTF8String:
+                self->_model->entries()[idx].name.c_str()]];
+        }
+    }];
+    return names;
+}
+
 - (void)refreshFromDiskPreservingSelection {
-    NSString* sel = [self selectedName];
+    NSArray<NSString*>* sel = [self selectedNamesList];
     _model->refresh();
     [_table reloadData];
-    [self selectEntryNamed:sel notify:NO];
+    [self selectEntriesNamed:sel notify:NO];
 }
 
 - (void)rebuildViewPreservingSelection {
-    NSString* sel = [self selectedName];
+    NSArray<NSString*>* sel = [self selectedNamesList];
     _model->rebuild();
     [_table reloadData];
-    [self selectEntryNamed:sel notify:NO];
+    [self selectEntriesNamed:sel notify:NO];
 }
 
 - (void)focusSelectingFirstIfEmpty {
@@ -1486,6 +1518,11 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
     }
     [cell layoutFields];
     return cell;
+}
+
+- (NSTableRowView*)tableView:(NSTableView*)tv rowViewForRow:(NSInteger)row {
+    (void)tv; (void)row;
+    return [FFEmphasizedRowView new];
 }
 
 - (BOOL)tableView:(NSTableView*)tv isGroupRow:(NSInteger)row {
@@ -2070,10 +2107,10 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
     (void)sender;
     _showHidden = !_showHidden;
     for (FFColumn* col in _columns) {
-        NSString* sel = [col selectedName];
+        NSArray<NSString*>* sel = [col selectedNamesList];
         [col model]->setShowHidden(_showHidden);  // triggers refresh
         [col.table reloadData];
-        [col selectEntryNamed:sel notify:NO];
+        [col selectEntriesNamed:sel notify:NO];
     }
 }
 
@@ -2241,10 +2278,10 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
         default: _sortMode = ff::SortMode::Name; break;
     }
     for (FFColumn* col in _columns) {
-        NSString* sel = [col selectedName];
+        NSArray<NSString*>* sel = [col selectedNamesList];
         [col model]->setSortMode(_sortMode);
         [col.table reloadData];
-        [col selectEntryNamed:sel notify:NO];
+        [col selectEntriesNamed:sel notify:NO];
     }
 }
 
@@ -2738,9 +2775,7 @@ static NSString* FFDuplicateDestination(NSString* path) {
     if (!e || index < 0 || index >= 7) return;
     NSString* path = [NSString stringWithUTF8String:e->path.c_str()];
     [FFTagging toggleTag:[FFTagging standardTags][(NSUInteger)index] forPath:path];
-    NSString* sel = [column selectedName];
     [column refreshFromDiskPreservingSelection];
-    [column selectEntryNamed:sel notify:NO];
     [self updateTagBar];
 }
 
@@ -2751,11 +2786,11 @@ static NSString* FFDuplicateDestination(NSString* path) {
 
 - (void)applyTagFilters {
     for (FFColumn* col in _columns) {
-        NSString* sel = [col selectedName];
+        NSArray<NSString*>* sel = [col selectedNamesList];
         [col model]->setTagFilter(*_tagFilter);
         [col model]->setTagHidden(*_tagHidden);
         [col.table reloadData];
-        [col selectEntryNamed:sel notify:NO];
+        [col selectEntriesNamed:sel notify:NO];
     }
     [self updateTagBar];
 }
