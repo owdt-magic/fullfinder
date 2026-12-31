@@ -955,6 +955,25 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
 - (void)selectEdge:(BOOL)top;
 @end
 
+// Per-column (vertical) scroller that hands horizontal-dominant wheel
+// gestures to the enclosing columns strip — otherwise the column under
+// the cursor eats them and the strip never scrolls sideways.
+@interface FFVerticalScrollView : NSScrollView
+@end
+
+@implementation FFVerticalScrollView
+- (void)scrollWheel:(NSEvent*)event {
+    if (fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY)) {
+        NSScrollView* outer = self.enclosingScrollView;
+        if (outer) {
+            [outer scrollWheel:event];
+            return;
+        }
+    }
+    [super scrollWheel:event];
+}
+@end
+
 // Keeps the accent-blue selection even when the column isn't first
 // responder — earlier columns' selections stay fully highlighted.
 @interface FFEmphasizedRowView : NSTableRowView
@@ -1088,7 +1107,7 @@ static FFGitTreeNode* FFBuildTree(NSArray<FFGitRow*>* rows, NSString* root, BOOL
     [_table setDraggingSourceOperationMask:NSDragOperationEvery forLocal:YES];
     [_table registerForDraggedTypes:@[ NSPasteboardTypeFileURL, NSPasteboardTypeString ]];
 
-    _scroll = [[NSScrollView alloc] initWithFrame:self.bounds];
+    _scroll = [[FFVerticalScrollView alloc] initWithFrame:self.bounds];
     _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     _scroll.hasVerticalScroller = YES;
     _scroll.hasHorizontalScroller = NO;
